@@ -1,0 +1,4011 @@
+{
+  "info": {
+    "_postman_id": "a34df892-7f12-4021-9988-cb9472349121",
+    "name": "Gaming Platform - Complete Agent User Management Module",
+    "description": "Complete Postman collection covering all Agent User Management operations: creating users (single & bulk), searching by name/phone/email, pagination, updating permitted details, admin-policy status toggling, and cross-agent isolation security tests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "admin_access_token",
+      "value": ""
+    },
+    {
+      "key": "agent_a_access_token",
+      "value": ""
+    },
+    {
+      "key": "agent_b_access_token",
+      "value": ""
+    },
+    {
+      "key": "user_id",
+      "value": "3"
+    },
+    {
+      "key": "coin_request_id",
+      "value": "1"
+    },
+    {
+      "key": "player_access_token",
+      "value": ""
+    },
+    {
+      "key": "user_coin_request_id",
+      "value": "1"
+    },
+    {
+      "key": "user_selling_request_id",
+      "value": "1"
+    },
+    {
+      "key": "game_id",
+      "value": "1"
+    },
+    {
+      "key": "game_slug",
+      "value": "ludo-premier"
+    },
+    {
+      "key": "password_change_token",
+      "value": ""
+    },
+    {
+      "key": "agent_reset_request_id",
+      "value": ""
+    },
+    {
+      "key": "agent_reset_token",
+      "value": ""
+    },
+    {
+      "key": "agent_refresh_token",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Agent Login (Get JWT Token)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"identifier\": \"agent_apex\",\n    \"password\": \"ApexSecret@123\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/login/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "login",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Agent Creates Single User (Linked to Agent)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"name\": \"David Miller\",\n    \"username\": \"davidm\",\n    \"email\": \"david.m@example.com\",\n    \"phone\": \"+919876541101\",\n    \"password\": \"SecurePlayer@123\",\n    \"confirm_password\": \"SecurePlayer@123\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Agent Creates Multiple Users (Bulk Onboarding)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"users\": [\n        {\n            \"name\": \"Player Two\",\n            \"username\": \"player_two\",\n            \"email\": \"player2@example.com\",\n            \"phone\": \"+919876541102\",\n            \"password\": \"PlayerPass@123\",\n            \"confirm_password\": \"PlayerPass@123\"\n        },\n        {\n            \"name\": \"Player Three\",\n            \"username\": \"player_three\",\n            \"email\": \"player3@example.com\",\n            \"phone\": \"+919876541103\",\n            \"password\": \"PlayerPass@123\",\n            \"confirm_password\": \"PlayerPass@123\"\n        }\n    ]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/bulk-create/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            "bulk-create",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "4. Agent Views All Their Users (Paginated)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/?page=1&page_size=10",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            ""
+          ],
+          "query": [
+            {
+              "key": "page",
+              "value": "1"
+            },
+            {
+              "key": "page_size",
+              "value": "10"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "5. Agent Searches Users by Name, Phone, or Email",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/?search=David",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            ""
+          ],
+          "query": [
+            {
+              "key": "search",
+              "value": "David"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "6. Agent Views Individual User Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/{{user_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            "{{user_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "7. Agent Updates Permitted User Details",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"name\": \"David Robert Miller\",\n    \"phone\": \"+919876541199\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"date_of_birth\": \"1995-06-15\",\n    \"bio\": \"VIP Tournament Player\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/{{user_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            "{{user_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "8. Agent Toggles User Status (Admin Policy Enforced)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"is_active\": false,\n    \"reason\": \"Temporary hold pending ID verification\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/{{user_id}}/toggle-status/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            "{{user_id}}",
+            "toggle-status",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Security Test 1: Agent B blocked from accessing Agent A's user (403)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_b_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/users/{{user_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "users",
+            "{{user_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Security Test 2: Agent blocked from Admin APIs (403)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "admin",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 1. Get Own Wallet Balance",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/balance/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "balance",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 2. View Specific User Wallet Balance",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/users/{{user_id}}/balance/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "users",
+            "{{user_id}}",
+            "balance",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 3. Credit Coins (Deposit/Top-up)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"user_id\": {{user_id}},\n    \"amount\": \"500.00\",\n    \"category\": \"DEPOSIT\",\n    \"description\": \"Payment gateway coin purchase\",\n    \"reference_id\": \"PG_ORDER_88291\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/credit/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "credit",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 4. Debit Coins (Withdrawal/Adjustment)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"user_id\": {{user_id}},\n    \"amount\": \"100.00\",\n    \"category\": \"WITHDRAWAL\",\n    \"description\": \"Payout withdrawal request\",\n    \"reference_id\": \"PAYOUT_77102\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/debit/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "debit",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 5. Lock Coins (Reserve for Game Room)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"user_id\": {{user_id}},\n    \"amount\": \"50.00\",\n    \"category\": \"GAME_BET\",\n    \"description\": \"Ludo Room #104 match stake lock\",\n    \"reference_id\": \"MATCH_RM_104\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/lock/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "lock",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 6. Unlock Coins (Game Refund/Cancellation)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"user_id\": {{user_id}},\n    \"amount\": \"50.00\",\n    \"category\": \"REFUND\",\n    \"description\": \"Ludo Room #104 cancelled match refund\",\n    \"reference_id\": \"MATCH_RM_104\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/unlock/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "unlock",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 7. Transfer Coins (Agent to User / P2P)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"receiver_identifier\": \"player_david\",\n    \"amount\": \"200.00\",\n    \"description\": \"Agent coin distribution\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/transfer/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "transfer",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet: 8. Transaction History & Auditable Ledger",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/transactions/?type=CREDIT&page=1",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "transactions",
+            ""
+          ],
+          "query": [
+            {
+              "key": "type",
+              "value": "CREDIT"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Wallet Security Test: Insufficient Balance Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"user_id\": {{user_id}},\n    \"amount\": \"9999999.00\",\n    \"category\": \"WITHDRAWAL\",\n    \"description\": \"Attempted overdraft debit\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/debit/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "debit",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 1. Agent Submits Coin Purchase Request",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"amount\": \"5000.00\",\n    \"payment_reference\": \"WIRE-BANK-99120\",\n    \"payment_mode\": \"BANK_TRANSFER\",\n    \"agent_notes\": \"Weekend tournament player coin pool replenishment\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 2. Agent Views Own Coin Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 3. Admin Views Pending Coin Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/?status=PENDING&page=1",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            ""
+          ],
+          "query": [
+            {
+              "key": "status",
+              "value": "PENDING"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 4. Admin Views Specific Request Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/{{coin_request_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            "{{coin_request_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 5. Admin Approves Request (Coins Credited)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"admin_remarks\": \"Bank wire transfer verified and confirmed by accounts department.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/{{coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            "{{coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 6. Admin Rejects Request (No Coins)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"admin_remarks\": \"Payment wire reference not found in bank statement.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/{{coin_request_id}}/reject/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            "{{coin_request_id}}",
+            "reject",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase Security Test 1: Prevent Duplicate Approval (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"admin_remarks\": \"Duplicate approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/{{coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            "{{coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase Security Test 2: Agent Blocked From Approving (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"admin_remarks\": \"Self approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agents/coin-requests/{{coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agents",
+            "coin-requests",
+            "{{coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Agent Coin Purchase: 7. In-App Notifications List",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 1. Player Submits Coin Purchase Request",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"amount\": \"500.00\",\n    \"payment_mode\": \"UPI\",\n    \"payment_reference\": \"UPI/2026/9821831\",\n    \"user_notes\": \"Paid via GooglePay to Agent UPI ID\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 2. Player Views Own Purchase Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 3. Agent Views Pending User Purchase Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/?status=PENDING&page=1",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            ""
+          ],
+          "query": [
+            {
+              "key": "status",
+              "value": "PENDING"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 4. View Specific Request Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/{{user_coin_request_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            "{{user_coin_request_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 5. Agent Approves Request (Coins Transferred)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"UPI UTR verified in bank statement. 500 coins transferred.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/{{user_coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            "{{user_coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase: 6. Agent Rejects Request (Reason Stored)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Payment UTR number not found in bank statement.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/{{user_coin_request_id}}/reject/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            "{{user_coin_request_id}}",
+            "reject",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase Security Test 1: Prevent Duplicate Approval (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Duplicate approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/{{user_coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            "{{user_coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Purchase Security Test 2: Agent B Blocked from Processing Agent A User (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_b_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Unauthorized cross-agent approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/purchase-requests/{{user_coin_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "purchase-requests",
+            "{{user_coin_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 1. Player Submits Coin Selling Request (Coins Reserved)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"amount\": \"300.00\",\n    \"payout_mode\": \"UPI\",\n    \"upi_id\": \"player@okaxis\",\n    \"account_holder_name\": \"Player Name\",\n    \"user_notes\": \"Selling 300 coins for payout\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 2. Player Views Their Own Selling Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 3. Agent Views Pending Selling Requests",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/?status=PENDING&page=1",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            ""
+          ],
+          "query": [
+            {
+              "key": "status",
+              "value": "PENDING"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 4. View Specific Selling Request Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 5. Agent Approves Selling Request (Coins Transferred, Payment Pending)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Approved. Reserved coins transferred to agent wallet. Payout initiated.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 6. Agent Confirms External Payment (Status: PAYMENT_COMPLETED)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"payment_reference\": \"UPI/AXIS/20261119/9876543210\",\n    \"payment_mode\": \"UPI\",\n    \"agent_remarks\": \"Payment transferred successfully via Axis UPI to player@okaxis\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/confirm-payment/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "confirm-payment",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 7. Agent Rejects Request (Reserved Coins Released)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Invalid UPI ID / IFSC details. Reserved coins released back to user balance.\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/reject/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "reject",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling: 8. Player Cancels Selling Request (Reserved Coins Released)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"cancel_reason\": \"Cancelled by player before agent processing\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/cancel/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "cancel",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling Security Test 1: Insufficient Balance Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"amount\": \"999999.00\",\n    \"payout_mode\": \"UPI\",\n    \"upi_id\": \"player@okaxis\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling Security Test 2: Prevent Double Processing (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Duplicate approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "User Coin Selling Security Test 3: Agent B Blocked from Processing Agent A Selling Request (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_b_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"agent_remarks\": \"Unauthorized cross-agent approval attempt\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/wallets/selling-requests/{{user_selling_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "wallets",
+            "selling-requests",
+            "{{user_selling_request_id}}",
+            "approve",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 1. Admin Views All Games (Paginated, Filters)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/?page=1",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            ""
+          ],
+          "query": [
+            {
+              "key": "page",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 2. Admin Selects Specific Game by ID",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_id}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 3. Admin Selects Specific Game by Slug",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_slug}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_slug}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 4. Admin Creates New Game Configuration",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"title\": \"Teen Patti Gold\",\n    \"game_type\": \"TEEN_PATTI\",\n    \"description\": \"Fast-paced 3-card Indian poker game\",\n    \"min_entry_coins\": \"20.00\",\n    \"max_entry_coins\": \"10000.00\",\n    \"platform_fee_percent\": \"5.00\",\n    \"preset_entry_stakes\": [20, 50, 100, 250, 500, 1000],\n    \"min_players\": 2,\n    \"max_players\": 6,\n    \"supported_player_counts\": [2, 3, 4, 5, 6],\n    \"rules_text\": \"3 cards dealt to each player. Highest hand wins after boot round.\",\n    \"rules_config\": {\n        \"boot_amount_coins\": 20,\n        \"turn_timeout_seconds\": 20,\n        \"max_blind_rounds\": 4\n    }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 5. Admin Configures Game Entry Coin Limits",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"min_entry_coins\": \"25.00\",\n    \"max_entry_coins\": \"20000.00\",\n    \"platform_fee_percent\": \"6.50\",\n    \"preset_entry_stakes\": [25, 50, 100, 250, 500, 1000, 2500, 5000]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_id}}/entry-limits/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_id}}",
+            "entry-limits",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 6. Admin Configures Game Rules and Supported Player Counts",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"min_players\": 2,\n    \"max_players\": 6,\n    \"supported_player_counts\": [2, 4, 6],\n    \"rules_text\": \"Official tournament rules: Roll 6 to begin token movement.\",\n    \"rules_config\": {\n        \"dice_count\": 1,\n        \"turn_timeout_seconds\": 15,\n        \"safe_zones_enabled\": true\n    }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_id}}/rules/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_id}}",
+            "rules",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 7. Admin Toggles Game Operational Status (Maintenance / Active)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"status\": \"MAINTENANCE\",\n    \"is_active\": true\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_id}}/toggle-status/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_id}}",
+            "toggle-status",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 8. Public / Player Lobby Game Listing",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/games/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games: 9. Public / Player Selects Playable Game",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/games/{{game_slug}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "{{game_slug}}",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games Security Test 1: Agent Blocked from Configuring Game Entry Limits (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"min_entry_coins\": \"1.00\",\n    \"max_entry_coins\": \"99999.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/{{game_id}}/entry-limits/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            "{{game_id}}",
+            "entry-limits",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Admin Games Security Test 2: Player Blocked from Managing Games (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"title\": \"Hacked Game\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/games/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "games",
+            "admin",
+            ""
+          ]
+        }
+      }
+    },
+    {
+      "name": "Rooms: 1. Player Creates Public Game Room (Coins Locked)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"Delhi Royal Teen Patti 100\",\n  \"entry_fee_coins\": \"100.00\",\n  \"max_players\": 4,\n  \"min_players\": 2,\n  \"is_private\": false,\n  \"custom_rules\": {\n    \"turn_timeout_seconds\": 15,\n    \"max_blind_rounds\": 4\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            ""
+          ]
+        },
+        "description": "Player creates a public game room. 100 coins entry fee locked from wallet. Host seated at Seat 1."
+      }
+    },
+    {
+      "name": "Rooms: 2. Player Creates Private Game Room with PIN (Coins Locked)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"VIP Secret Lounge\",\n  \"entry_fee_coins\": \"250.00\",\n  \"max_players\": 6,\n  \"min_players\": 2,\n  \"is_private\": true,\n  \"password\": \"PIN99\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            ""
+          ]
+        },
+        "description": "Player creates a private game room with PIN protection. 250 coins locked."
+      }
+    },
+    {
+      "name": "Rooms: 3. View Public Room Lobby (Filter by Game & Entry)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/?game=1&status=WAITING&is_private=false&page=1&page_size=20",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            ""
+          ],
+          "query": [
+            {
+              "key": "game",
+              "value": "1"
+            },
+            {
+              "key": "status",
+              "value": "WAITING"
+            },
+            {
+              "key": "is_private",
+              "value": "false"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            },
+            {
+              "key": "page_size",
+              "value": "20"
+            }
+          ]
+        },
+        "description": "Public matchmaking lobby view. Lists open tables accepting players."
+      }
+    },
+    {
+      "name": "Rooms: 4. View Room Details by Room Code (Inspect Table Seats)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            ""
+          ]
+        },
+        "description": "Select and inspect table seats, participants, rules, and pot size."
+      }
+    },
+    {
+      "name": "Rooms: 5. Second Player Joins Game Room (Stake Locked, Seat Allocated)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player2_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"password\": \"\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/join/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "join",
+            ""
+          ]
+        },
+        "description": "Second player joins table. Entry stake locked, assigned Seat 2, pot increased."
+      }
+    },
+    {
+      "name": "Rooms: 6. Player Toggles Ready Status",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player2_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/ready/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "ready",
+            ""
+          ]
+        },
+        "description": "Player toggles ready flag before host starts match."
+      }
+    },
+    {
+      "name": "Rooms: 7. Host Starts Match (Room -> IN_PROGRESS, GameSession Initialized)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/start/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "start",
+            ""
+          ]
+        },
+        "description": "Room host starts game match. Room transitions to IN_PROGRESS and GameSession created."
+      }
+    },
+    {
+      "name": "Rooms: 8. Player Leaves Room (Entry Stake Refunded)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player2_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/leave/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "leave",
+            ""
+          ]
+        },
+        "description": "Player leaves before game starts. Seat freed, pot decremented, coins unlocked."
+      }
+    },
+    {
+      "name": "Rooms: 9. Host Cancels Room (All Active Participants Stake Refunded)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Host left table\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/cancel/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "cancel",
+            ""
+          ]
+        },
+        "description": "Host cancels room. All players refunded locked coins and notified."
+      }
+    },
+    {
+      "name": "Rooms Security Test 1: Insufficient Balance Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"entry_fee_coins\": \"9999999.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            ""
+          ]
+        },
+        "description": "Rejects room creation when player lacks available coins."
+      }
+    },
+    {
+      "name": "Rooms Security Test 2: Maintenance Game Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 2,\n  \"entry_fee_coins\": \"100.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            ""
+          ]
+        },
+        "description": "Rejects room creation for inactive or maintenance games."
+      }
+    },
+    {
+      "name": "Rooms Security Test 3: Guest Blocked From Starting Match (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player2_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/{{room_code}}/start/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "{{room_code}}",
+            "start",
+            ""
+          ]
+        },
+        "description": "Rejects start match request from non-host guests."
+      }
+    },
+    {
+      "name": "Admin Rooms: 1. Admin Creates Multiple Rooms for Game (with Bot Config)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"Teen Patti Gold High Stakes\",\n  \"description\": \"Premium table for verified players\",\n  \"min_entry_coins\": \"100.00\",\n  \"max_entry_coins\": \"5000.00\",\n  \"entry_fee_coins\": \"100.00\",\n  \"min_players\": 2,\n  \"max_players\": 6,\n  \"is_active\": true,\n  \"status\": \"ACTIVE\",\n  \"bot_config\": {\n    \"bot_count\": 3,\n    \"is_bot_allowed\": true,\n    \"bot_difficulty\": \"HARD\",\n    \"bot_join_delay_seconds\": 5,\n    \"bot_min_balance_coins\": \"10000.00\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ]
+        },
+        "description": "Admin creates a platform game room with custom entry limits, capacity, and automated bot configuration."
+      }
+    },
+    {
+      "name": "Admin Rooms: 2. Admin Views All Rooms (Paginated & Filterable)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/?game=1&status=ACTIVE&page=1&page_size=10",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ],
+          "query": [
+            {
+              "key": "game",
+              "value": "1"
+            },
+            {
+              "key": "status",
+              "value": "ACTIVE"
+            },
+            {
+              "key": "page",
+              "value": "1"
+            },
+            {
+              "key": "page_size",
+              "value": "10"
+            }
+          ]
+        },
+        "description": "Admin views all game rooms with status, bot count, and player capacity filters."
+      }
+    },
+    {
+      "name": "Admin Rooms: 3. Admin Selects Specific Game Room by ID",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/1/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            "1",
+            ""
+          ]
+        },
+        "description": "Selects a game room by ID to view full configurations, bot settings, and player counts."
+      }
+    },
+    {
+      "name": "Admin Rooms: 4. Admin Updates Room Configuration (Limits & Bot Count)",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Teen Patti Gold High Stakes VIP\",\n  \"max_entry_coins\": \"10000.00\",\n  \"bot_config\": {\n    \"bot_count\": 4,\n    \"bot_difficulty\": \"SMART\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/1/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            "1",
+            ""
+          ]
+        },
+        "description": "Admin updates room name, entry bounds, capacity, and bot parameters."
+      }
+    },
+    {
+      "name": "Admin Rooms: 5. Admin Activates / Deactivates Room (Toggle Status)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/1/toggle-status/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            "1",
+            "toggle-status",
+            ""
+          ]
+        },
+        "description": "Admin toggles operational status between ACTIVE, INACTIVE, and MAINTENANCE."
+      }
+    },
+    {
+      "name": "Admin Rooms: 6. Admin Views Players Currently in Rooms",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/1/players/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            "1",
+            "players",
+            ""
+          ]
+        },
+        "description": "Lists all human players and bots currently seated in the room."
+      }
+    },
+    {
+      "name": "Admin Rooms Security Test 1: Duplicate Room Name Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"Teen Patti Gold High Stakes\",\n  \"min_entry_coins\": \"100.00\",\n  \"max_entry_coins\": \"5000.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ]
+        },
+        "description": "Rejects attempt to create duplicate room name under same game."
+      }
+    },
+    {
+      "name": "Admin Rooms Security Test 2: Bot Count Exceeding Capacity Rejection (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"Bot Overflow Table\",\n  \"min_entry_coins\": \"50.00\",\n  \"max_entry_coins\": \"500.00\",\n  \"max_players\": 4,\n  \"bot_config\": {\n    \"bot_count\": 4\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ]
+        },
+        "description": "Rejects bot count >= max_players capacity."
+      }
+    },
+    {
+      "name": "Admin Rooms Security Test 3: Agent Blocked from Admin Room Management (403)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ]
+        },
+        "description": "Rejects Agent from accessing Admin Room APIs."
+      }
+    },
+    {
+      "name": "Admin Rooms Security Test 4: Player Blocked from Admin Room Management (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"game\": 1,\n  \"name\": \"Hacker Table\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/admin/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "admin",
+            ""
+          ]
+        },
+        "description": "Rejects Player from creating Admin rooms."
+      }
+    },
+    {
+      "name": "User Rooms: 1. User Views Available Games",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/games/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "games",
+            ""
+          ]
+        },
+        "description": "Business Flow Step 1: User views available games along with counts of active joinable rooms."
+      }
+    },
+    {
+      "name": "User Rooms: 2. User Selects Game & Views Available Rooms",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/games/teen-patti-royal/rooms/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "games",
+            "teen-patti-royal",
+            "rooms",
+            ""
+          ]
+        },
+        "description": "Business Flow Steps 2 & 3: User selects a game and backend returns all available joinable rooms for that game."
+      }
+    },
+    {
+      "name": "User Rooms: 3. User Selects Room Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{room_code}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{room_code}}",
+            ""
+          ]
+        },
+        "description": "Business Flow Step 4: User selects a room to view capacity, min/max stake limits, seated players, and personal participation status."
+      }
+    },
+    {
+      "name": "User Rooms: 4. User Enters Coins & Joins Room (Balance Checked, Coins Locked)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"entry_coins\": \"150.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{room_code}}/join/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{room_code}}",
+            "join",
+            ""
+          ]
+        },
+        "description": "Business Flow Steps 5-9: User enters stake coins to play. Backend checks wallet balance and room capacity, locks entry coins transaction-safely, assigns next vacant seat, and creates RoomPlayer participation record with status WAITING."
+      }
+    },
+    {
+      "name": "User Rooms: 5. User Leaves Room Before Start (Locked Coins Refunded)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{room_code}}/leave/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{room_code}}",
+            "leave",
+            ""
+          ]
+        },
+        "description": "Business Flow Steps 10 & 11: User can leave before the game starts. On leaving, eligible locked coins are unlocked/refunded back to available balance, status updated to LEFT, and seat is freed."
+      }
+    },
+    {
+      "name": "User Rooms: 6. Game Starts (Participation Becomes Active)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{room_code}}/start/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{room_code}}",
+            "start",
+            ""
+          ]
+        },
+        "description": "Business Flow Step 12: When the game starts, room match_status becomes PLAYING and all seated participants become ACTIVE."
+      }
+    },
+    {
+      "name": "User Rooms: 7. User Views Room Participation History",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/history/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "history",
+            ""
+          ]
+        },
+        "description": "Maintain complete room history: Returns all historical room participations for the logged-in player, including timestamps, stakes, refunds, and leave reasons."
+      }
+    },
+    {
+      "name": "User Rooms: 8. User Checks Current Active Seated Room",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/active/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "active",
+            ""
+          ]
+        },
+        "description": "Returns the active seated room and seat number if the user is currently waiting or playing in a room."
+      }
+    },
+    {
+      "name": "User Rooms Security Test 1: Prevent Duplicate Room Joining (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"entry_coins\": \"100.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{room_code}}/join/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{room_code}}",
+            "join",
+            ""
+          ]
+        },
+        "description": "Security Test: Prevents a player from joining the same room twice concurrently (400 Bad Request)."
+      }
+    },
+    {
+      "name": "User Rooms Security Test 2: Prevent Overbooking When Full (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token_3}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"entry_coins\": \"100.00\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/rooms/user/rooms/{{full_room_code}}/join/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "rooms",
+            "user",
+            "rooms",
+            "{{full_room_code}}",
+            "join",
+            ""
+          ]
+        },
+        "description": "Security Test: Prevents overbooking when room is at maximum player capacity (400 Bad Request)."
+      }
+    },
+    {
+      "name": "Game Sessions: 1. Create Game Session When Room Ready",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"room\": \"{{room_code}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/create/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "create",
+            ""
+          ]
+        },
+        "description": "Requirement 1 & 2 & 3: Creates game session when room has minimum players ready, captures seated players, tracks entry stakes, and starts match."
+      }
+    },
+    {
+      "name": "Game Sessions: 2. View Active Ongoing Game Sessions",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/active/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "active",
+            ""
+          ]
+        },
+        "description": "Requirement 5: Lists all ongoing game sessions currently in PLAYING or DISRUPTED status."
+      }
+    },
+    {
+      "name": "Game Sessions: 3. View Game Session Details",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            ""
+          ]
+        },
+        "description": "Requirement 4 & 5: Inspect full session details, active participants, table seats, pot size, start time, and outcome."
+      }
+    },
+    {
+      "name": "Game Sessions: 4. Handle Player Disconnection",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Network lost\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/disconnect/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "disconnect",
+            ""
+          ]
+        },
+        "description": "Requirement 6: Handle player disconnection, mark participant as DISCONNECTED with timestamp, and manage session disruption."
+      }
+    },
+    {
+      "name": "Game Sessions: 5. Handle Player Reconnection",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/reconnect/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "reconnect",
+            ""
+          ]
+        },
+        "description": "Requirement 6: Handle player reconnection, restore participant status to ACTIVE, and resume match if disrupted."
+      }
+    },
+    {
+      "name": "Game Sessions: 6. Cancel Game Session (Stakes Refunded)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Match aborted by administrator\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/cancel/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "cancel",
+            ""
+          ]
+        },
+        "description": "Requirement 7: Cancels game session, sets status to CANCELLED, and automatically refunds locked entry stakes to all participants."
+      }
+    },
+    {
+      "name": "Game Sessions: 7. Complete Game Session (Prize Distributed & Result Created)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"winner_id\": 1,\n  \"result_summary\": {\n    \"winning_hand\": \"Full House\",\n    \"final_round\": 3\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/complete/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "complete",
+            ""
+          ]
+        },
+        "description": "Requirement 9: Validates game completion, calculates platform rake fee and net prize payout, executes double-entry coin settlement, creates GameResult, and resets room state."
+      }
+    },
+    {
+      "name": "Game Sessions: 8. User Views Game Participation History",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/history/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "history",
+            ""
+          ]
+        },
+        "description": "Requirement 8: Maintain game participation history for players (timestamps, rank, coins won, win/loss status)."
+      }
+    },
+    {
+      "name": "Game Sessions: 9. Room Multi-Session History Over Time",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/room/{{room_code}}/history/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "room",
+            "{{room_code}}",
+            "history",
+            ""
+          ]
+        },
+        "description": "Requirement 10: Support multiple sessions for the same room over time. Returns sequence of sessions (Session #1, Session #2...) hosted in this room."
+      }
+    },
+    {
+      "name": "Game Sessions Security Test: Reject Completion with Invalid Winner (400)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"winner_id\": 99999\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/complete/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "complete",
+            ""
+          ]
+        },
+        "description": "Security Test: Rejects attempt to complete match with non-existent or non-participating user (400 Bad Request)."
+      }
+    },
+    {
+      "name": "Game Settlement: 1. Engine Settlement - Single Winner (Atomic Transfer)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"outcome_type\": \"WIN\",\n  \"winner_id\": {{user_id}},\n  \"engine_signature\": \"HMAC-SHA256-TRUSTED-ENGINE-MATCH-7718\",\n  \"settlement_reference\": \"SETTLE-ENG-9901\",\n  \"round_data\": {\n    \"final_score\": \"21-14\",\n    \"duration_seconds\": 180,\n    \"engine_version\": \"v2.4\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/settle/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "settle",
+            ""
+          ]
+        },
+        "description": "Engine Settlement: Settles completed session for a single winner. Server derives net pot from locked stakes, debits platform rake fee, deducts loser stakes, and credits winner net prize atomically."
+      }
+    },
+    {
+      "name": "Game Settlement: 2. Engine Settlement - Tie / Split Pot Allocation",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"outcome_type\": \"TIE\",\n  \"tie_winner_ids\": [1, 2],\n  \"engine_signature\": \"HMAC-SHA256-TIE-MATCH-7719\",\n  \"settlement_reference\": \"SETTLE-ENG-TIE-9902\",\n  \"round_data\": {\n    \"reason\": \"Equal score at timeout\",\n    \"engine_version\": \"v2.4\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/settle/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "settle",
+            ""
+          ]
+        },
+        "description": "Engine Settlement: Handles tied match outcome by dividing the net pot equally among tied players with exact coin conservation and individual winner ledger entries."
+      }
+    },
+    {
+      "name": "Game Settlement: 3. Engine Settlement - Session Cancellation & 100% Refund",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"outcome_type\": \"CANCELLED\",\n  \"engine_signature\": \"HMAC-SHA256-CANCEL-MATCH-7720\",\n  \"settlement_reference\": \"SETTLE-ENG-VOID-9903\",\n  \"round_data\": {\n    \"reason\": \"Multiplayer server connection severed\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/settle/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "settle",
+            ""
+          ]
+        },
+        "description": "Engine Settlement: Cancels match and issues a 100% refund of locked entry stakes back to available balance for every participant."
+      }
+    },
+    {
+      "name": "Game Settlement: 4. Get Settlement Audit Trail & Cryptographic Verification",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/settlement/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "settlement",
+            ""
+          ]
+        },
+        "description": "Audit Trail: Retrieves full settlement breakdown, SHA256 validation hash, and participant-by-participant credit/debit ledger."
+      }
+    },
+    {
+      "name": "Game Settlement Security Test: Prevent Duplicate Settlement (409 Conflict)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"outcome_type\": \"WIN\",\n  \"winner_id\": {{user_id}}\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/game-sessions/{{session_code}}/settle/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "game-sessions",
+            "{{session_code}}",
+            "settle",
+            ""
+          ]
+        },
+        "description": "Security Test: Ensures a settled game session cannot be settled a second time (409 Conflict, ALREADY_SETTLED)."
+      }
+    },
+    {
+      "name": "Notifications: 1. List In-App Notifications",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            ""
+          ]
+        },
+        "description": "Requirement 3: List in-app notifications for authenticated user with pagination and metadata."
+      }
+    },
+    {
+      "name": "Notifications: 2. Filter Unread Notifications",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/?is_read=false",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            ""
+          ],
+          "query": [
+            {
+              "key": "is_read",
+              "value": "false"
+            }
+          ]
+        },
+        "description": "Requirement 3: Filter notifications by is_read=false."
+      }
+    },
+    {
+      "name": "Notifications: 3. Get Unread Notification Count",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/unread-count/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            "unread-count",
+            ""
+          ]
+        },
+        "description": "Requirement 4: Get count of unread notifications for badge counters."
+      }
+    },
+    {
+      "name": "Notifications: 4. Mark Single Notification as Read",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/1/mark-read/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            "1",
+            "mark-read",
+            ""
+          ]
+        },
+        "description": "Requirement 5: Marks a specific notification as read, recording read_at timestamp."
+      }
+    },
+    {
+      "name": "Notifications: 5. Mark All Notifications as Read",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/mark-all-read/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            "mark-all-read",
+            ""
+          ]
+        },
+        "description": "Requirement 6: Marks all unread notifications for the user as read in bulk."
+      }
+    },
+    {
+      "name": "Notifications Security Test: Reject Marking Another User's Notification (403)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{player_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/notifications/999/mark-read/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "notifications",
+            "999",
+            "mark-read",
+            ""
+          ]
+        },
+        "description": "Requirement 9: Cross-user isolation test. Rejects attempt to read or modify another user's notification."
+      }
+    },
+    {
+      "name": "1. Admin Creates Agent (POST /api/admin/agents/create/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"John Doe Agent\",\n  \"username\": \"agent_john\",\n  \"email\": \"agent_john@example.com\",\n  \"phone\": \"+919876543210\",\n  \"password\": \"InitialSecretPass123#\",\n  \"commission_percentage\": \"6.00\",\n  \"notes\": \"Regional agent for sector 4\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/create/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            "create",
+            ""
+          ]
+        },
+        "description": "Section 1: Admin creates a new Agent account with hashed password, role=AGENT, is_first_login=True, must_change_password=True, is_active=True, and provisioned wallet."
+      }
+    },
+    {
+      "name": "2. Admin Views All Agents (GET /api/admin/agents/)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/?search=john&is_active=true",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            ""
+          ],
+          "query": [
+            {
+              "key": "search",
+              "value": "john"
+            },
+            {
+              "key": "is_active",
+              "value": "true"
+            }
+          ]
+        },
+        "description": "Section 1: Admin lists all agents with search and status filtering."
+      }
+    },
+    {
+      "name": "3. Admin Views Agent Detail (GET /api/admin/agents/{id}/)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/{{user_id}}/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            "{{user_id}}",
+            ""
+          ]
+        },
+        "description": "Section 1: View individual agent details, profile metrics, created_by admin, and current wallet balance."
+      }
+    },
+    {
+      "name": "4. Admin Updates Agent Info (PATCH /api/admin/agents/{id}/update/)",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Johnathan Doe Senior Agent\",\n  \"commission_percentage\": \"7.50\",\n  \"notes\": \"Promoted to senior tier\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/{{user_id}}/update/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            "{{user_id}}",
+            "update",
+            ""
+          ]
+        },
+        "description": "Section 1: Admin updates agent metadata, contact info, notes, and commission."
+      }
+    },
+    {
+      "name": "5. Admin Toggles Agent Active Status (PATCH /api/admin/agents/{id}/status/)",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"is_active\": false\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/{{user_id}}/status/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            "{{user_id}}",
+            "status",
+            ""
+          ]
+        },
+        "description": "Section 1: Activate or deactivate agent. Deactivated agents cannot log in and have active sessions revoked."
+      }
+    },
+    {
+      "name": "6. Admin Direct Password Reset (POST /api/admin/agents/{id}/reset-password/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"new_password\": \"AdminOverridePass999#\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/admin/agents/{{user_id}}/reset-password/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agents",
+            "{{user_id}}",
+            "reset-password",
+            ""
+          ]
+        },
+        "description": "Section 8: Admin directly resets agent password. Sets must_change_password=True, revokes previous sessions, notifies agent without exposing plaintext in response."
+      }
+    },
+    {
+      "name": "7. Admin Views Password Reset Requests (GET /api/admin/agent-password-requests/)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/admin/agent-password-requests/?status=PENDING",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agent-password-requests",
+            ""
+          ],
+          "query": [
+            {
+              "key": "status",
+              "value": "PENDING"
+            }
+          ]
+        },
+        "description": "Section 5: Admin views pending and past agent forgot-password requests."
+      }
+    },
+    {
+      "name": "8. Admin Approves Password Reset (POST /api/admin/agent-password-requests/{id}/approve/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/admin/agent-password-requests/{{agent_reset_request_id}}/approve/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agent-password-requests",
+            "{{agent_reset_request_id}}",
+            "approve",
+            ""
+          ]
+        },
+        "description": "Section 6: Admin approves reset request. Generates temporary password hash, reset_token, sets must_change_password=True, invalidates sessions, notifies agent."
+      }
+    },
+    {
+      "name": "9. Admin Rejects Password Reset (POST /api/admin/agent-password-requests/{id}/reject/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_access_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"rejection_reason\": \"Could not verify agent identity over phone\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/admin/agent-password-requests/{{agent_reset_request_id}}/reject/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "admin",
+            "agent-password-requests",
+            "{{agent_reset_request_id}}",
+            "reject",
+            ""
+          ]
+        },
+        "description": "Section 7: Admin rejects request with audit reason. Agent is notified."
+      }
+    },
+    {
+      "name": "10. Agent First-Time Login (POST /api/agent/login/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username_or_phone\": \"agent_john\",\n  \"password\": \"InitialSecretPass123#\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agent/login/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "login",
+            ""
+          ]
+        },
+        "description": "Section 2: First-time login detects must_change_password=True; returns requires_password_change=True, access_token=null, and password_change_token."
+      }
+    },
+    {
+      "name": "11. Agent Sets New Password (POST /api/agent/change-password/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"password_change_token\": \"{{password_change_token}}\",\n  \"new_password\": \"MyStrongPersonalPass2026#\",\n  \"confirm_password\": \"MyStrongPersonalPass2026#\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agent/change-password/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "change-password",
+            ""
+          ]
+        },
+        "description": "Section 2: Sets is_first_login=False, must_change_password=False, invalidates temporary token, allows normal login."
+      }
+    },
+    {
+      "name": "12. Normal Agent Login (POST /api/agent/login/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username_or_phone\": \"agent_john\",\n  \"password\": \"MyStrongPersonalPass2026#\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agent/login/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "login",
+            ""
+          ]
+        },
+        "description": "Section 3: Generates JWT access and refresh tokens, creates AgentSession, returns wallet balance and profile."
+      }
+    },
+    {
+      "name": "13. Agent Forgot Password Request (POST /api/agent/forgot-password/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username_or_phone\": \"+919876543210\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agent/forgot-password/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "forgot-password",
+            ""
+          ]
+        },
+        "description": "Section 4: Agent submits forgot password request. Creates PENDING reset record and notifies admin without leaking account existence."
+      }
+    },
+    {
+      "name": "14. Agent Views Own Profile (GET /api/agent/profile/)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{agent_a_access_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/agent/profile/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "profile",
+            ""
+          ]
+        },
+        "description": "Section 3: Authenticated agent views profile and wallet balance."
+      }
+    },
+    {
+      "name": "15. Agent Logout (POST /api/agent/logout/)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refresh_token\": \"{{agent_refresh_token}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/agent/logout/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "logout",
+            ""
+          ]
+        },
+        "description": "Section 9: Blacklists refresh token via SimpleJWT token blacklist and revokes active AgentSession."
+      }
+    }
+  ]
+}

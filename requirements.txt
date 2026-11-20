@@ -1,0 +1,34 @@
+# Django Core
+Django>=5.0,<5.2
+
+# Django REST Framework & Authentication
+djangorestframework>=3.15.2
+djangorestframework-simplejwt>=5.3.1
+
+# CORS Headers
+django-cors-headers>=4.4.0
+
+# Environment Variables Configuration
+python-decouple>=3.8
+python-dotenv>=1.0.1
+
+# MySQL Database Drivers
+mysqlclient>=2.2.0; sys_platform != 'win32'
+pymysql>=1.1.1
+cryptography>=43.0.0
+
+# Rate Limiting & Throttling
+django-ratelimit>=4.1.0
+
+# Filtering and API Extensions
+django-filter>=24.3
+
+# Media and Image processing (profile avatars, game icons)
+Pillow>=10.4.0
+
+# Real-Time WebSocket Notifications
+daphne>=4.0.0
+channels>=4.0.0
+channels-redis>=4.2.0
+redis>=4.6.0
+

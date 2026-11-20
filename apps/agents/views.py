@@ -1,0 +1,1189 @@
+"""
+Views for Admin and Agent Management Module.
+Enforces role-based permissions, services separation, and strict downline isolation.
+"""
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import models
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from .models import AgentProfile, AgentCoinRequest, AgentPasswordResetRequest, AgentSession
+from .services import AgentService, AgentCoinPurchaseService
+from .serializers import (
+    AdminCreateAgentSerializer,
+    AdminUpdateAgentSerializer,
+    AdminToggleAgentStatusSerializer,
+    AdminDirectResetPasswordSerializer,
+    AdminAgentListSerializer,
+    AdminAgentDetailSerializer,
+    AgentLoginSerializer,
+    AgentChangePasswordSerializer,
+    AgentForgotPasswordSerializer,
+    AgentPasswordResetRequestSerializer,
+    AdminRejectAgentResetSerializer,
+    AgentLogoutSerializer,
+    AgentSelfProfileSerializer,
+    AgentCreateUserSerializer,
+    AgentBulkCreateUserSerializer,
+    AgentUpdateUserSerializer,
+    AgentToggleUserStatusSerializer,
+    AgentDownlineUserListSerializer,
+    AgentDownlineUserDetailSerializer,
+    AgentCoinRequestCreateSerializer,
+    AgentCoinRequestListSerializer,
+    AgentCoinRequestDetailSerializer,
+    AdminApproveCoinRequestSerializer,
+    AdminRejectCoinRequestSerializer,
+)
+from apps.accounts.permissions import IsAdminRole, IsAgentRole, IsAgentOrAdmin
+
+User = get_user_model()
+
+
+def standard_response(success=True, message="", data=None, errors=None, status_code=status.HTTP_200_OK):
+    """Generates uniform, structured API envelopes."""
+    payload = {
+        "success": success,
+        "message": message,
+    }
+    if data is not None:
+        payload["data"] = data
+    if errors is not None:
+        payload["errors"] = errors
+    return Response(payload, status=status_code)
+
+
+class StandardResultsSetPagination(PageNumberPagination):
+    page_size = 15
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+# ============================================================================
+# 1. Admin Management of Agents
+# ============================================================================
+
+class AdminAgentListCreateView(APIView):
+    """
+    Admin functionalities 1 & 4:
+    - GET: View all agents (searchable, filterable by status, paginated).
+    - POST: Create a new agent account and provision AgentProfile.
+    Protected: Accessible ONLY by Platform Administrators.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        queryset = User.objects.filter(role=User.Role.AGENT).select_related('agent_profile', 'wallet')
+
+        is_active_param = request.query_params.get('is_active')
+        if is_active_param is not None:
+            is_active_val = is_active_param.lower() in ('true', '1', 't')
+            queryset = queryset.filter(is_active=is_active_val)
+
+        search = request.query_params.get('search')
+        if search:
+            search = search.strip()
+            queryset = queryset.filter(
+                models.Q(username__icontains=search) |
+                models.Q(name__icontains=search) |
+                models.Q(email__icontains=search) |
+                models.Q(phone__icontains=search) |
+                models.Q(agent_profile__agent_code__icontains=search)
+            )
+
+        queryset = queryset.order_by('-created_at')
+
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        serializer = AdminAgentListSerializer(page, many=True)
+
+        return standard_response(
+            success=True,
+            message="Agents retrieved successfully.",
+            data={
+                "count": paginator.page.paginator.count,
+                "total_pages": paginator.page.paginator.num_pages,
+                "current_page": paginator.page.number,
+                "results": serializer.data
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        serializer = AdminCreateAgentSerializer(data=request.data)
+        if serializer.is_valid():
+            try:
+                agent_user = AgentService.create_agent(serializer.validated_data, admin_user=request.user)
+                agent_detail = AdminAgentDetailSerializer(agent_user).data
+                return standard_response(
+                    success=True,
+                    message=f"Agent '{agent_user.username}' successfully created.",
+                    data=agent_detail,
+                    status_code=status.HTTP_201_CREATED
+                )
+            except DjangoValidationError as e:
+                return standard_response(
+                    success=False,
+                    message="Agent creation validation failed.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid agent creation payload.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+
+AdminAgentCreateView = AdminAgentListCreateView
+
+
+class AdminAgentDetailUpdateView(APIView):
+    """
+    Admin functionalities 2 & 5:
+    - GET: View individual agent details, metrics, and recent players.
+    - PATCH / PUT: Update agent details, upline, notes, and admin policies.
+    Protected: Accessible ONLY by Platform Administrators.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, agent_id):
+        agent_user = get_object_or_404(User, id=agent_id, role=User.Role.AGENT)
+        serializer = AdminAgentDetailSerializer(agent_user)
+        return standard_response(
+            success=True,
+            message=f"Agent '{agent_user.username}' details retrieved.",
+            data=serializer.data,
+            status_code=status.HTTP_200_OK
+        )
+
+    def patch(self, request, agent_id):
+        agent_user = get_object_or_404(User, id=agent_id, role=User.Role.AGENT)
+        serializer = AdminUpdateAgentSerializer(data=request.data, partial=True)
+        if serializer.is_valid():
+            try:
+                updated_agent = AgentService.update_agent(agent_user, serializer.validated_data)
+                return standard_response(
+                    success=True,
+                    message=f"Agent '{updated_agent.username}' updated successfully.",
+                    data=AdminAgentDetailSerializer(updated_agent).data,
+                    status_code=status.HTTP_200_OK
+                )
+            except DjangoValidationError as e:
+                return standard_response(
+                    success=False,
+                    message="Agent update validation error.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid update payload.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+    def put(self, request, agent_id):
+        return self.patch(request, agent_id)
+
+
+class AdminAgentToggleStatusView(APIView):
+    """
+    Admin functionality 3:
+    Activate or deactivate an agent account.
+    Deactivated agents are blocked from logging in and onboarding downline users.
+    Protected: Accessible ONLY by Platform Administrators.
+    """
+    permission_classes = [IsAdminRole]
+
+    def patch(self, request, agent_id):
+        agent_user = get_object_or_404(User, id=agent_id, role=User.Role.AGENT)
+        serializer = AdminToggleAgentStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        is_active_param = serializer.validated_data.get('is_active')
+        status_val = serializer.validated_data.get('status')
+        updated_agent = AgentService.toggle_agent_status(agent_user, is_active=is_active_param, status_val=status_val)
+
+        status_str = getattr(updated_agent.agent_profile, 'status', 'ACTIVE' if updated_agent.is_active else 'INACTIVE')
+        return standard_response(
+            success=True,
+            message=f"Agent '{updated_agent.username}' status updated to {status_str}.",
+            data={
+                "id": updated_agent.id,
+                "username": updated_agent.username,
+                "is_active": updated_agent.is_active,
+                "status": status_str,
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request, agent_id):
+        return self.patch(request, agent_id)
+
+
+class AdminAgentDirectResetPasswordView(APIView):
+    """
+    Admin functionality: Directly reset an agent's password from admin panel.
+    API: POST /api/admin/agents/{id}/reset-password/
+    Admin can supply optional new password or system auto-generates one.
+    Sets must_change_password=True, invalidates sessions, notifies agent.
+    Never exposes temporary password in response body.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, agent_id):
+        agent_user = get_object_or_404(User, id=agent_id, role=User.Role.AGENT)
+        serializer = AdminDirectResetPasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Validation error.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        new_password = serializer.validated_data.get('new_password')
+        try:
+            updated_agent, _ = AgentService.admin_direct_reset_password(
+                agent_user=agent_user,
+                admin_user=request.user,
+                new_password=new_password
+            )
+            return standard_response(
+                success=True,
+                message=f"Password for agent '{updated_agent.username}' has been successfully reset. The agent is required to change password on their next login.",
+                data={
+                    "agent_id": updated_agent.id,
+                    "username": updated_agent.username,
+                    "must_change_password": updated_agent.must_change_password,
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Direct reset failed.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+# ============================================================================
+# 1.1 Admin Management of Agent Password Reset Requests
+# ============================================================================
+
+class AdminAgentPasswordRequestListView(APIView):
+    """
+    Admin functionality: View all Agent Forgot-Password Requests.
+    API: GET /api/admin/agent-password-requests/
+    Filterable by status (PENDING, APPROVED, REJECTED, COMPLETED).
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        queryset = AgentPasswordResetRequest.objects.select_related('agent', 'reviewed_by').all()
+        status_param = request.query_params.get('status')
+        if status_param:
+            queryset = queryset.filter(request_status__iexact=status_param.strip())
+
+        search = request.query_params.get('search')
+        if search:
+            search = search.strip()
+            queryset = queryset.filter(
+                models.Q(agent__username__icontains=search) |
+                models.Q(agent__name__icontains=search) |
+                models.Q(agent__email__icontains=search) |
+                models.Q(agent__phone__icontains=search)
+            )
+
+        queryset = queryset.order_by('-requested_at')
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        serializer = AgentPasswordResetRequestSerializer(page, many=True)
+        return standard_response(
+            success=True,
+            message="Agent password reset requests retrieved successfully.",
+            data={
+                "count": paginator.page.paginator.count,
+                "total_pages": paginator.page.paginator.num_pages,
+                "current_page": paginator.page.number,
+                "results": serializer.data
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AdminAgentPasswordRequestDetailView(APIView):
+    """
+    Admin functionality: View individual Agent Forgot-Password Request details.
+    API: GET /api/admin/agent-password-requests/{id}/
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, request_id):
+        reset_req = get_object_or_404(
+            AgentPasswordResetRequest.objects.select_related('agent', 'reviewed_by'),
+            id=request_id
+        )
+        serializer = AgentPasswordResetRequestSerializer(reset_req)
+        return standard_response(
+            success=True,
+            message=f"Password reset request #{reset_req.id} retrieved.",
+            data=serializer.data,
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AdminAgentPasswordRequestApproveView(APIView):
+    """
+    Admin functionality: Approve an Agent Forgot-Password Request.
+    API: POST /api/admin/agent-password-requests/{id}/approve/
+    Generates temporary credentials, sets must_change_password=True, invalidates previous sessions.
+    Never exposes temporary password in response body.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, request_id):
+        try:
+            reset_req, _ = AgentService.approve_password_reset_request(
+                request_id=request_id,
+                admin_user=request.user
+            )
+            return standard_response(
+                success=True,
+                message=f"Password reset request #{reset_req.id} approved successfully. Notification dispatched to agent.",
+                data={
+                    "request_id": reset_req.id,
+                    "agent_id": reset_req.agent.id,
+                    "agent_username": reset_req.agent.username,
+                    "request_status": reset_req.request_status,
+                    "reviewed_at": reset_req.reviewed_at,
+                    "reviewed_by": request.user.username,
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            error_data = e.message_dict if hasattr(e, 'message_dict') else str(e)
+            err_msg = "Approval failed."
+            if isinstance(error_data, dict) and error_data:
+                first_val = list(error_data.values())[0]
+                err_msg = first_val[0] if isinstance(first_val, list) and first_val else str(first_val)
+            return standard_response(
+                success=False,
+                message=err_msg,
+                errors=error_data,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AdminAgentPasswordRequestRejectView(APIView):
+    """
+    Admin functionality: Reject an Agent Forgot-Password Request.
+    API: POST /api/admin/agent-password-requests/{id}/reject/
+    Records rejection reason, notifies agent.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, request_id):
+        serializer = AdminRejectAgentResetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reason = serializer.validated_data.get('rejection_reason', '')
+
+        try:
+            reset_req = AgentService.reject_password_reset_request(
+                request_id=request_id,
+                admin_user=request.user,
+                reason=reason
+            )
+            return standard_response(
+                success=True,
+                message=f"Password reset request #{reset_req.id} has been rejected.",
+                data={
+                    "request_id": reset_req.id,
+                    "agent_id": reset_req.agent.id,
+                    "agent_username": reset_req.agent.username,
+                    "request_status": reset_req.request_status,
+                    "rejection_reason": reset_req.rejection_reason,
+                    "reviewed_at": reset_req.reviewed_at,
+                    "reviewed_by": request.user.username,
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            error_data = e.message_dict if hasattr(e, 'message_dict') else str(e)
+            err_msg = "Rejection failed."
+            if isinstance(error_data, dict) and error_data:
+                first_val = list(error_data.values())[0]
+                err_msg = first_val[0] if isinstance(first_val, list) and first_val else str(first_val)
+            return standard_response(
+                success=False,
+                message=err_msg,
+                errors=error_data,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+# ============================================================================
+# 2. Agent Authentication, Password Reset & Session Management
+# ============================================================================
+
+class AgentAuthLoginView(APIView):
+    """
+    Agent functionality: Agent Login (Accepts username or phone number in single field).
+    API: POST /api/agent/login/ and POST /api/agents/login/
+    Rate-limited: 10/min.
+    If must_change_password=True:
+        returns requires_password_change=True, access_token=null, password_change_token.
+    If must_change_password=False:
+        returns JWT access/refresh tokens, profile, wallet balance, tracks session in AgentSession.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'agent_login'
+
+    def post(self, request):
+        serializer = AgentLoginSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Invalid login request.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        identifier = serializer.validated_data['resolved_identifier']
+        password = serializer.validated_data['password']
+
+        try:
+            auth_result = AgentService.authenticate_agent(
+                identifier=identifier,
+                password=password,
+                request_meta=request.META
+            )
+
+            # Mandatory password change branch
+            if auth_result.get('requires_password_change'):
+                response_payload = {
+                    "success": True,
+                    "message": auth_result['message'],
+                    "requires_password_change": True,
+                    "access_token": None,
+                    "password_change_token": auth_result.get('password_change_token'),
+                    "agent": auth_result.get('agent'),
+                    "data": {
+                        "requires_password_change": True,
+                        "password_change_token": auth_result.get('password_change_token'),
+                        "agent": auth_result.get('agent'),
+                    }
+                }
+                return Response(response_payload, status=status.HTTP_200_OK)
+
+            # Normal agent login branch
+            response_payload = {
+                "success": True,
+                "message": auth_result['message'],
+                "requires_password_change": False,
+                "access_token": auth_result['access_token'],
+                "refresh_token": auth_result['refresh_token'],
+                "agent": auth_result['agent'],
+                "wallet": auth_result.get('wallet'),
+                "data": {
+                    "tokens": {
+                        "access": auth_result['access_token'],
+                        "refresh": auth_result['refresh_token'],
+                        "token_type": "Bearer",
+                    },
+                    "agent": auth_result['agent'],
+                    "wallet": auth_result.get('wallet'),
+                }
+            }
+            return Response(response_payload, status=status.HTTP_200_OK)
+
+        except DjangoValidationError as e:
+            error_data = e.message_dict if hasattr(e, 'message_dict') else {"error": str(e)}
+            err_msg = error_data.get('error', 'Login authentication failed.') if isinstance(error_data, dict) else str(error_data)
+            if isinstance(err_msg, list):
+                err_msg = err_msg[0] if err_msg else 'Login authentication failed.'
+            return standard_response(
+                success=False,
+                message=str(err_msg),
+                errors=error_data,
+                status_code=status.HTTP_401_UNAUTHORIZED
+            )
+
+
+# Alias for backward compatibility
+AgentLoginView = AgentAuthLoginView
+
+
+class AgentAuthChangePasswordView(APIView):
+    """
+    Agent First-Time Password Change & Mandatory Password Reset Completion.
+    API: POST /api/agent/change-password/
+    Allows:
+    1. Agent using password_change_token from first login.
+    2. Agent using reset_token from admin-approved forgot-password request.
+    3. Authenticated Agent using old_password and new_password.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'agent_password_change'
+
+    def post(self, request):
+        serializer = AgentChangePasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Password validation failed.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        new_password = serializer.validated_data['new_password']
+        old_password = serializer.validated_data.get('old_password')
+        password_change_token = serializer.validated_data.get('password_change_token')
+        reset_token = serializer.validated_data.get('reset_token')
+
+        agent_user = None
+
+        # 1. Resolve via password_change_token
+        if password_change_token:
+            try:
+                user_id = AgentService.verify_password_change_token(password_change_token)
+                agent_user = User.objects.filter(id=user_id, role=User.Role.AGENT).first()
+                if not agent_user:
+                    return standard_response(
+                        success=False,
+                        message="Invalid or expired password change token.",
+                        status_code=status.HTTP_400_BAD_REQUEST
+                    )
+            except DjangoValidationError as e:
+                return standard_response(
+                    success=False,
+                    message="Password change token error.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+
+        # 2. Resolve via reset_token
+        elif reset_token:
+            reset_req = AgentPasswordResetRequest.objects.filter(
+                reset_token=reset_token,
+                is_used=False,
+                request_status=AgentPasswordResetRequest.Status.APPROVED
+            ).first()
+            if not reset_req or reset_req.is_token_expired:
+                return standard_response(
+                    success=False,
+                    message="The reset token is invalid, expired, or has already been used.",
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            agent_user = reset_req.agent
+
+        # 3. Resolve via authenticated user
+        elif request.user and request.user.is_authenticated:
+            if not request.user.is_agent_role:
+                return standard_response(
+                    success=False,
+                    message="Access restricted to Agent accounts.",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+            agent_user = request.user
+
+        else:
+            return standard_response(
+                success=False,
+                message="Authentication required: Provide a password_change_token, a reset_token, or your current password.",
+                status_code=status.HTTP_401_UNAUTHORIZED
+            )
+
+        try:
+            updated_agent = AgentService.change_agent_password(
+                agent_user=agent_user,
+                new_password=new_password,
+                old_password=old_password,
+                reset_token=reset_token
+            )
+            return standard_response(
+                success=True,
+                message="Password updated successfully. You can now log in normally using your new password.",
+                data={
+                    "id": updated_agent.id,
+                    "username": updated_agent.username,
+                    "must_change_password": updated_agent.must_change_password,
+                    "is_first_login": updated_agent.is_first_login
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Password update failed.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AgentAuthForgotPasswordView(APIView):
+    """
+    Agent functionality: Forgot Password Request.
+    API: POST /api/agent/forgot-password/
+    Payload: {"username_or_phone": "..."}
+    Creates AgentPasswordResetRequest, dispatches admin in-app notification.
+    Always returns generic success response to prevent account enumeration.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'agent_forgot_password'
+
+    def post(self, request):
+        serializer = AgentForgotPasswordSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Invalid request payload.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        username_or_phone = serializer.validated_data['username_or_phone']
+        result = AgentService.request_password_reset(username_or_phone)
+        return standard_response(
+            success=True,
+            message=result['message'],
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AgentAuthLogoutView(APIView):
+    """
+    Agent functionality: Logout.
+    API: POST /api/agent/logout/
+    Blacklists refresh token and revokes active session.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = AgentLogoutSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Refresh token is required for logout.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        refresh_token = serializer.validated_data['refresh_token']
+        agent_user = request.user if request.user and request.user.is_authenticated else None
+        try:
+            AgentService.logout_agent(agent_user=agent_user, refresh_token_str=refresh_token)
+            return standard_response(
+                success=True,
+                message="Logged out successfully. Token revoked.",
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Logout failed.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AgentSelfProfileView(APIView):
+    """
+    Agent functionality 2:
+    View own profile, commission percentage, earnings, and downline user count.
+    Protected: Accessible ONLY by authenticated Agents.
+    """
+    permission_classes = [IsAgentRole]
+
+    def get(self, request):
+        serializer = AgentSelfProfileSerializer(request.user)
+        return standard_response(
+            success=True,
+            message="Agent profile retrieved successfully.",
+            data=serializer.data,
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AgentUserListCreateView(APIView):
+    """
+    Agent functionalities 1, 2, 3, 4, & 8:
+    - GET: View all users belonging to this agent (Search by name, phone, email).
+    - POST: Create an individual user linked to this agent.
+    Strictly isolated: An agent can NEVER access another agent's users.
+    Protected: Accessible ONLY by authenticated Agents.
+    """
+    permission_classes = [IsAgentRole]
+
+    def get(self, request):
+        # 8. Strict isolation: Queryset filtered strictly to this agent's players
+        queryset = AgentService.get_agent_downline_users(request.user)
+
+        # 4. Search users by name, phone, and email (plus username)
+        search = request.query_params.get('search')
+        if search:
+            search = search.strip()
+            queryset = queryset.filter(
+                models.Q(name__icontains=search) |
+                models.Q(phone__icontains=search) |
+                models.Q(email__icontains=search) |
+                models.Q(username__icontains=search)
+            )
+
+        # Filters by status
+        is_active_param = request.query_params.get('is_active')
+        if is_active_param is not None:
+            queryset = queryset.filter(is_active=is_active_param.lower() in ('true', '1', 't'))
+
+        kyc_param = request.query_params.get('kyc_status')
+        if kyc_param:
+            queryset = queryset.filter(user_profile__kyc_status__iexact=kyc_param.strip())
+
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        serializer = AgentDownlineUserListSerializer(page, many=True)
+
+        return standard_response(
+            success=True,
+            message="Downline users retrieved successfully.",
+            data={
+                "count": paginator.page.paginator.count,
+                "total_pages": paginator.page.paginator.num_pages,
+                "current_page": paginator.page.number,
+                "results": serializer.data
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        # 1 & 2. Create user linked to creating agent
+        serializer = AgentCreateUserSerializer(data=request.data)
+        if serializer.is_valid():
+            try:
+                new_player = AgentService.register_user_under_agent(
+                    agent_user=request.user,
+                    data=serializer.validated_data
+                )
+                player_data = AgentDownlineUserDetailSerializer(new_player).data
+                temp_pwd = serializer.validated_data.get('temporary_password')
+                if temp_pwd:
+                    player_data['temporary_password'] = temp_pwd
+                return standard_response(
+                    success=True,
+                    message=f"User '{new_player.username}' registered successfully under your agency.",
+                    data=player_data,
+                    status_code=status.HTTP_201_CREATED
+                )
+            except DjangoValidationError as e:
+                return standard_response(
+                    success=False,
+                    message="Player registration validation failed.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            except PermissionDenied as e:
+                return standard_response(
+                    success=False,
+                    message=str(e),
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid player registration payload.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class AgentBulkUserCreateView(APIView):
+    """
+    Agent functionality 1 (Bulk):
+    An agent can create multiple users in a single request.
+    Protected: Accessible ONLY by authenticated Agents.
+    """
+    permission_classes = [IsAgentRole]
+
+    def post(self, request):
+        serializer = AgentBulkCreateUserSerializer(data=request.data)
+        if serializer.is_valid():
+            try:
+                created_users = AgentService.bulk_create_users_under_agent(
+                    agent_user=request.user,
+                    users_data_list=serializer.validated_data['users']
+                )
+                users_data = AgentDownlineUserListSerializer(created_users, many=True).data
+                return standard_response(
+                    success=True,
+                    message=f"Successfully onboarded {len(created_users)} players under your agency.",
+                    data={"count": len(created_users), "users": users_data},
+                    status_code=status.HTTP_201_CREATED
+                )
+            except (DjangoValidationError, ValidationError) as e:
+                return standard_response(
+                    success=False,
+                    message="Bulk player registration validation failed.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else e.detail if hasattr(e, 'detail') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            except PermissionDenied as e:
+                return standard_response(
+                    success=False,
+                    message=str(e),
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid bulk user creation payload.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class AgentUserDetailUpdateView(APIView):
+    """
+    Agent functionalities 5, 6, & 8:
+    - GET: View individual user details.
+    - PATCH / PUT: Update permitted user details (name, phone, city, state, date_of_birth, bio).
+    Strictly isolated: If user belongs to another agent -> HTTP 403 Forbidden.
+    Protected: Accessible ONLY by authenticated Agents.
+    """
+    permission_classes = [IsAgentRole]
+
+    def get(self, request, user_id):
+        # 5 & 8. View individual user details with cross-agent protection
+        try:
+            player_user = AgentService.get_agent_downline_user_by_id(
+                agent_user=request.user,
+                user_id=user_id
+            )
+            serializer = AgentDownlineUserDetailSerializer(player_user)
+            return standard_response(
+                success=True,
+                message=f"Details for player '{player_user.username}' retrieved.",
+                data=serializer.data,
+                status_code=status.HTTP_200_OK
+            )
+        except PermissionDenied as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+
+    def patch(self, request, user_id):
+        # 6 & 8. Update permitted user details with cross-agent protection
+        serializer = AgentUpdateUserSerializer(data=request.data, partial=True)
+        if serializer.is_valid():
+            try:
+                updated_player = AgentService.update_downline_user(
+                    agent_user=request.user,
+                    user_id=user_id,
+                    data=serializer.validated_data
+                )
+                return standard_response(
+                    success=True,
+                    message=f"Player '{updated_player.username}' details successfully updated.",
+                    data=AgentDownlineUserDetailSerializer(updated_player).data,
+                    status_code=status.HTTP_200_OK
+                )
+            except DjangoValidationError as e:
+                return standard_response(
+                    success=False,
+                    message="Update validation failed.",
+                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+            except PermissionDenied as e:
+                return standard_response(
+                    success=False,
+                    message=str(e),
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid update payload.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+    def put(self, request, user_id):
+        return self.patch(request, user_id)
+
+    def delete(self, request, user_id):
+        try:
+            target_user = AgentService.get_agent_downline_user_by_id(
+                agent_user=request.user,
+                user_id=user_id
+            )
+            username = target_user.username
+            target_user.delete()
+            return standard_response(
+                success=True,
+                message=f"Player '{username}' was deleted successfully.",
+                data={"id": user_id},
+                status_code=status.HTTP_200_OK
+            )
+        except PermissionDenied as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AgentUserToggleStatusView(APIView):
+    """
+    Agent functionality 7 & 8:
+    Activate or deactivate users according to admin policy.
+    Checks agent_profile.can_manage_user_status before applying status change.
+    Protected: Accessible ONLY by authenticated Agents.
+    Supports both PATCH and POST.
+    """
+    permission_classes = [IsAgentRole]
+
+    def patch(self, request, user_id):
+        return self.post(request, user_id)
+
+    def post(self, request, user_id):
+        serializer = AgentToggleUserStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        is_active_val = serializer.validated_data.get('is_active')
+        reason = serializer.validated_data.get('reason', '')
+
+        try:
+            target_user = AgentService.toggle_downline_user_status(
+                agent_user=request.user,
+                user_id=user_id,
+                is_active=is_active_val,
+                reason=reason
+            )
+            status_str = "activated" if target_user.is_active else "deactivated"
+            return standard_response(
+                success=True,
+                message=f"Player '{target_user.username}' has been successfully {status_str}.",
+                data={
+                    "id": target_user.id,
+                    "username": target_user.username,
+                    "is_active": target_user.is_active,
+                    "status_reason": reason,
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except PermissionDenied as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Status toggle error.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+# ============================================================================
+# 4. Agent Coin Purchase Module Views
+# ============================================================================
+
+class AgentCoinRequestListCreateView(APIView):
+    """
+    Business flow 1 & 2:
+    - POST: Agent enters required coins and submits purchase request to Admin.
+    - GET: List coin purchase requests (Admin views all pending/approved/rejected; Agent views their own).
+    """
+    permission_classes = [IsAgentOrAdmin]
+
+    def get(self, request):
+        status_filter = request.query_params.get('status')
+        search_query = request.query_params.get('search')
+
+        qs = AgentCoinPurchaseService.get_requests_queryset(
+            user=request.user,
+            status_filter=status_filter,
+            search_query=search_query
+        )
+
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(qs, request)
+        serializer = AgentCoinRequestListSerializer(page, many=True)
+
+        return standard_response(
+            success=True,
+            message="Coin purchase requests retrieved successfully.",
+            data={
+                "count": paginator.page.paginator.count,
+                "total_pages": paginator.page.paginator.num_pages,
+                "current_page": paginator.page.number,
+                "results": serializer.data,
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        if not request.user.is_agent_role:
+            raise PermissionDenied("Only registered agents are permitted to submit coin purchase requests.")
+
+        serializer = AgentCoinRequestCreateSerializer(data=request.data)
+        if serializer.is_valid():
+            try:
+                coin_req = AgentCoinPurchaseService.submit_coin_request(
+                    agent_user=request.user,
+                    data=serializer.validated_data
+                )
+                return standard_response(
+                    success=True,
+                    message=f"Coin purchase request '{coin_req.request_id}' submitted successfully. Awaiting admin approval.",
+                    data=AgentCoinRequestDetailSerializer(coin_req).data,
+                    status_code=status.HTTP_201_CREATED
+                )
+            except (PermissionDenied, DjangoValidationError) as e:
+                err_payload = e.message_dict if hasattr(e, 'message_dict') else str(e)
+                return standard_response(
+                    success=False,
+                    message="Failed to submit coin purchase request.",
+                    errors=err_payload,
+                    status_code=status.HTTP_400_BAD_REQUEST
+                )
+
+        return standard_response(
+            success=False,
+            message="Invalid coin request data.",
+            errors=serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+
+
+class AgentCoinRequestDetailView(APIView):
+    """
+    Business flow 4:
+    View individual coin purchase request details with payment metadata and audit trail.
+    - Admin: can view any request.
+    - Agent: can only view their own requests.
+    """
+    permission_classes = [IsAgentOrAdmin]
+
+    def get(self, request, request_id):
+        coin_req = get_object_or_404(AgentCoinRequest, id=request_id)
+
+        # Agent isolation
+        if request.user.is_agent_role and not request.user.is_admin_role:
+            if coin_req.agent != request.user:
+                raise PermissionDenied("Access denied. You cannot view another agent's purchase request.")
+
+        serializer = AgentCoinRequestDetailSerializer(coin_req)
+        return standard_response(
+            success=True,
+            message=f"Coin purchase request '{coin_req.request_id}' retrieved.",
+            data=serializer.data,
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AdminApproveCoinRequestView(APIView):
+    """
+    Business flow 5 & 6:
+    Admin approves pending request:
+    - Atomically transfers coins to agent's wallet.
+    - Writes immutable ledger entry with snapshot balances.
+    - Prevents duplicate approvals.
+    - Sends in-app approval notification to agent.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, request_id):
+        serializer = AdminApproveCoinRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        admin_remarks = serializer.validated_data.get('admin_remarks', '')
+
+        try:
+            coin_req, tx = AgentCoinPurchaseService.approve_coin_request(
+                request_id=request_id,
+                admin_user=request.user,
+                admin_remarks=admin_remarks
+            )
+            return standard_response(
+                success=True,
+                message=f"Request {coin_req.request_id} approved. Successfully credited {coin_req.amount} coins to Agent {coin_req.agent.username}.",
+                data={
+                    "request": AgentCoinRequestDetailSerializer(coin_req).data,
+                    "ledger_transaction_id": str(tx.tx_id),
+                    "credited_amount": str(tx.amount),
+                    "agent_available_balance": str(coin_req.agent.wallet.available_coins),
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Approval failed.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AdminRejectCoinRequestView(APIView):
+    """
+    Business flow 5 & 7:
+    Admin rejects pending request:
+    - Updates status to REJECTED with rejection reason.
+    - No coins are credited to agent wallet.
+    - Sends in-app rejection notification to agent.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, request_id):
+        serializer = AdminRejectCoinRequestSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Rejection remarks are required.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        admin_remarks = serializer.validated_data['admin_remarks']
+
+        try:
+            coin_req = AgentCoinPurchaseService.reject_coin_request(
+                request_id=request_id,
+                admin_user=request.user,
+                admin_remarks=admin_remarks
+            )
+            return standard_response(
+                success=True,
+                message=f"Request {coin_req.request_id} has been rejected.",
+                data=AgentCoinRequestDetailSerializer(coin_req).data,
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            return standard_response(
+                success=False,
+                message="Rejection failed.",
+                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )

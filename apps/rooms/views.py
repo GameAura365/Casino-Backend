@@ -1,0 +1,818 @@
+"""
+Views for Room Management domain.
+Supports creating, joining, leaving, cancelling, and starting game rooms,
+as well as matchmaking lobby listings.
+"""
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import permissions, status
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsAdminRole
+from apps.wallets.services import InsufficientBalanceException
+
+from .exceptions import RoomException
+from .models import GameRoom, Room, RoomBotConfiguration, RoomPlayer
+from .serializers import (
+    AdminGameRoomCreateSerializer,
+    AdminGameRoomToggleStatusSerializer,
+    AdminGameRoomUpdateSerializer,
+    GameRoomDetailSerializer,
+    GameRoomListSerializer,
+    RoomCancelSerializer,
+    RoomCreateSerializer,
+    RoomDetailSerializer,
+    RoomJoinSerializer,
+    RoomListSerializer,
+    RoomParticipantSerializer,
+    RoomPlayerSerializer,
+    UserAvailableGameSerializer,
+    UserGameRoomDetailSerializer,
+    UserGameRoomListSerializer,
+    UserJoinGameRoomSerializer,
+    UserRoomHistorySerializer,
+    UserRoomPlayerSerializer,
+)
+from .services import AdminGameRoomService, RoomService, UserGameRoomService
+
+
+def standard_response(success=True, message="", data=None, errors=None, status_code=status.HTTP_200_OK):
+    payload = {
+        "success": success,
+        "message": message,
+    }
+    if data is not None:
+        payload["data"] = data
+    if errors is not None:
+        payload["errors"] = errors
+    return Response(payload, status=status_code)
+
+
+class StandardResultsSetPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class RoomListCreateView(APIView):
+    """
+    GET: List active waiting rooms in the public game lobby with filters.
+    POST: Create a new game room, lock host entry stake, and assign Seat 1.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        rooms = RoomService.list_rooms(filters=request.query_params)
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(rooms, request)
+
+        serializer = RoomListSerializer(page, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+    def post(self, request):
+        serializer = RoomCreateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Validation failed for room creation.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            room = RoomService.create_room(
+                user=request.user,
+                **serializer.validated_data
+            )
+            fresh_room = RoomService.resolve_room(room.id)
+            data = RoomDetailSerializer(fresh_room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Game room '{room.name}' ({room.room_code}) created successfully.",
+                data=data,
+                status_code=status.HTTP_201_CREATED
+            )
+        except (RoomException, InsufficientBalanceException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to create room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="An unexpected error occurred while creating room.",
+                errors={"detail": str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class RoomDetailView(APIView):
+    """
+    GET: Retrieve complete game room details, table seats, participants, and rules by ID or room code.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, room_id_or_code):
+        try:
+            room = RoomService.resolve_room(room_id_or_code)
+            data = RoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message="Room details retrieved successfully.",
+                data=data
+            )
+        except RoomException as e:
+            return standard_response(
+                success=False,
+                message=str(e.detail),
+                errors={"detail": str(e.detail)},
+                status_code=e.status_code
+            )
+
+class RoomJoinView(APIView):
+    """
+    POST: Join an active WAITING game room.
+    Verifies user coin balance, locks table stake, and assigns the next open seat.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        serializer = RoomJoinSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Invalid parameters for joining room.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        password = serializer.validated_data.get('password', '')
+
+        try:
+            room, participant = RoomService.join_room(
+                user=request.user,
+                room_identifier=room_id_or_code,
+                password=password
+            )
+            fresh_room = RoomService.resolve_room(room.id)
+            data = RoomDetailSerializer(fresh_room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Joined room {room.room_code} successfully at Seat {participant.seat_number}.",
+                data=data
+            )
+        except (RoomException, InsufficientBalanceException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to join room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class RoomLeaveView(APIView):
+    """
+    POST: Leave a WAITING room.
+    Refunds user's locked entry stake and frees their seat.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        try:
+            room = RoomService.leave_room(
+                user=request.user,
+                room_identifier=room_id_or_code
+            )
+            fresh_room = RoomService.resolve_room(room.id)
+            data = RoomDetailSerializer(fresh_room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"You have left room {room.room_code}. Your entry stake has been refunded.",
+                data=data
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to leave room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class RoomCancelView(APIView):
+    """
+    POST: Cancel a WAITING room.
+    Allowed only for the room host or platform administrators.
+    Refunds all active players their locked entry stakes.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        serializer = RoomCancelSerializer(data=request.data)
+        serializer.is_valid()
+        reason = serializer.validated_data.get('reason', '')
+
+        try:
+            room = RoomService.cancel_room(
+                user=request.user,
+                room_identifier=room_id_or_code,
+                reason=reason
+            )
+            fresh_room = RoomService.resolve_room(room.id)
+            data = RoomDetailSerializer(fresh_room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Room {room.room_code} was successfully cancelled and all stakes refunded.",
+                data=data
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to cancel room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class RoomReadyToggleView(APIView):
+    """
+    POST: Toggle player readiness flag within a WAITING room.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        try:
+            participant = RoomService.toggle_ready(
+                user=request.user,
+                room_identifier=room_id_or_code
+            )
+            data = RoomParticipantSerializer(participant).data
+            status_text = "READY" if participant.is_ready else "NOT READY"
+            return standard_response(
+                success=True,
+                message=f"Player status set to {status_text}.",
+                data=data
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to toggle ready status.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class RoomStartView(APIView):
+    """
+    POST: Start the match in a WAITING room.
+    Allowed only for the room host or platform administrators.
+    Verifies minimum player count, transitions room to IN_PROGRESS, and initializes GameSession.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        try:
+            room, session = RoomService.start_game(
+                user=request.user,
+                room_identifier=room_id_or_code
+            )
+            room_data = RoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Game match started in room {room.room_code}!",
+                data={
+                    "room": room_data,
+                    "session_id": session.id,
+                    "session_status": session.status,
+                }
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to start match.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+# ============================================================================
+# Admin GameRoom Management Views (Guarded by IsAdminRole)
+# ============================================================================
+
+class AdminGameRoomListCreateView(APIView):
+    """
+    1. Admin creates multiple rooms for each game.
+    View all rooms with pagination and filters.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        rooms = AdminGameRoomService.list_game_rooms(filters=request.query_params)
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(rooms, request)
+        serializer = GameRoomListSerializer(page, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+    def post(self, request):
+        serializer = AdminGameRoomCreateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Validation failed for room creation.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            room = AdminGameRoomService.create_game_room(
+                admin_user=request.user,
+                **serializer.validated_data
+            )
+            data = GameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Game room '{room.name}' ({room.room_code}) created successfully.",
+                data=data,
+                status_code=status.HTTP_201_CREATED
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to create room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="An unexpected error occurred while creating room.",
+                errors={"detail": str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class AdminGameRoomDetailView(APIView):
+    """
+    Select room and update configurations.
+    9. Update room configurations.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, room_id_or_code):
+        try:
+            room = AdminGameRoomService.resolve_game_room(room_id_or_code)
+            data = GameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message="Room configuration retrieved successfully.",
+                data=data
+            )
+        except RoomException as e:
+            return standard_response(
+                success=False,
+                message=str(e.detail),
+                errors={"detail": str(e.detail)},
+                status_code=e.status_code
+            )
+
+    def patch(self, request, room_id_or_code):
+        serializer = AdminGameRoomUpdateSerializer(data=request.data, partial=True)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Validation failed for room update.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            room = AdminGameRoomService.update_game_room(
+                admin_user=request.user,
+                room_identifier=room_id_or_code,
+                **serializer.validated_data
+            )
+            data = GameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Game room '{room.name}' updated successfully.",
+                data=data
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to update room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+    def put(self, request, room_id_or_code):
+        return self.patch(request, room_id_or_code)
+
+
+class AdminGameRoomToggleStatusView(APIView):
+    """
+    8. Activate or deactivate rooms.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, room_id_or_code):
+        serializer = AdminGameRoomToggleStatusSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Invalid parameters for status toggle.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            room = AdminGameRoomService.toggle_game_room_status(
+                admin_user=request.user,
+                room_identifier=room_id_or_code,
+                status=serializer.validated_data.get('status'),
+                is_active=serializer.validated_data.get('is_active')
+            )
+            data = GameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Room status updated to {room.status} (is_active={room.is_active}).",
+                data=data
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to toggle status.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class AdminGameRoomPlayersView(APIView):
+    """
+    10. View players currently in rooms.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, room_id_or_code):
+        try:
+            room = AdminGameRoomService.resolve_game_room(room_id_or_code)
+            players = AdminGameRoomService.get_room_players(room)
+            data = RoomPlayerSerializer(players, many=True, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Retrieved {len(data)} players currently seated in room '{room.name}'.",
+                data={
+                    "room_code": room.room_code,
+                    "room_name": room.name,
+                    "max_players": room.max_players,
+                    "current_player_count": room.current_players_count,
+                    "available_seats": room.available_seats,
+                    "players": data
+                }
+            )
+        except RoomException as e:
+            return standard_response(
+                success=False,
+                message=str(e.detail),
+                errors={"detail": str(e.detail)},
+                status_code=e.status_code
+            )
+
+class AdminGameRoomPlayerRemoveView(APIView):
+    """
+    Remove a player or bot from a room seat.
+    """
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, room_id_or_code, player_id):
+        try:
+            player = AdminGameRoomService.remove_player_from_room(room_id_or_code, player_id)
+            return standard_response(
+                success=True,
+                message=f"Removed {player.display_name} from room seat {player.seat_number}."
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to remove player.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+# ============================================================================
+# Public / Player Lobby GameRoom Views
+# ============================================================================
+
+class PublicGameRoomListView(APIView):
+    """
+    Public listing of active platform GameRooms for player lobby.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        filters = dict(request.query_params)
+        filters['is_active'] = True
+        filters['status'] = 'ACTIVE'
+        rooms = AdminGameRoomService.list_game_rooms(filters=filters)
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(rooms, request)
+        serializer = GameRoomListSerializer(page, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class PublicGameRoomDetailView(APIView):
+    """
+    Public details of an active GameRoom.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, room_id_or_code):
+        try:
+            room = AdminGameRoomService.resolve_game_room(room_id_or_code)
+            data = GameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message="Game table details retrieved successfully.",
+                data=data
+            )
+        except RoomException as e:
+            return standard_response(
+                success=False,
+                message=str(e.detail),
+                errors={"detail": str(e.detail)},
+                status_code=e.status_code
+            )
+
+
+# ============================================================================
+# User Game Room Module Views
+# ============================================================================
+
+class UserAvailableGamesView(APIView):
+    """
+    1. User views available games.
+    GET /api/rooms/user/games/
+    Returns all active games available to play along with open room counts.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        games = UserGameRoomService.get_available_games()
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(games, request)
+        serializer = UserAvailableGameSerializer(page, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class UserAvailableRoomsView(APIView):
+    """
+    2 & 3. User selects a game -> Backend returns available rooms.
+    GET /api/rooms/user/games/<game_id_or_slug>/rooms/
+    Returns open waiting tables for the chosen game.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, game_id_or_slug):
+        try:
+            min_coins = request.query_params.get('min_coins')
+            max_coins = request.query_params.get('max_coins')
+            search = request.query_params.get('search')
+
+            rooms = UserGameRoomService.get_available_rooms_for_game(
+                game_identifier=game_id_or_slug,
+                min_coins=min_coins,
+                max_coins=max_coins,
+                search=search
+            )
+            paginator = StandardResultsSetPagination()
+            page = paginator.paginate_queryset(rooms, request)
+            serializer = UserGameRoomListSerializer(page, many=True, context={'request': request})
+            return paginator.get_paginated_response(serializer.data)
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to retrieve available rooms.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class UserGameRoomDetailView(APIView):
+    """
+    4. User selects a room.
+    GET /api/rooms/user/rooms/<room_id_or_code>/
+    Returns complete room details, capacity, stake boundaries, and seated players.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, room_id_or_code):
+        try:
+            room = UserGameRoomService.resolve_game_room(room_id_or_code)
+            data = UserGameRoomDetailSerializer(room, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Details for room '{room.name}' retrieved successfully.",
+                data=data
+            )
+        except RoomException as e:
+            return standard_response(
+                success=False,
+                message=str(e.detail),
+                errors={"detail": str(e.detail)},
+                status_code=e.status_code
+            )
+
+
+class UserJoinGameRoomView(APIView):
+    """
+    5-9. User enters coins to play & backend joins room.
+    POST /api/rooms/user/rooms/<room_id_or_code>/join/
+    Payload: {"entry_coins": "100.00"}
+    Validates balance, checks capacity, locks entry coins, and creates RoomPlayer participation record.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        serializer = UserJoinGameRoomSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="Invalid parameters for joining game room.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        entry_coins = serializer.validated_data['entry_coins']
+
+        try:
+            room, player = UserGameRoomService.join_game_room(
+                user=request.user,
+                room_identifier=room_id_or_code,
+                entry_coins=entry_coins
+            )
+            player_data = UserRoomPlayerSerializer(player, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Successfully joined room '{room.name}' at Seat {player.seat_number}. {entry_coins} coins locked.",
+                data={
+                    "room_code": room.room_code,
+                    "room_name": room.name,
+                    "game_title": room.game.title,
+                    "participation": player_data
+                },
+                status_code=status.HTTP_201_CREATED
+            )
+        except InsufficientBalanceException as e:
+            err_data = getattr(e, 'detail', str(e))
+            return standard_response(
+                success=False,
+                message="Insufficient available coin balance to join room.",
+                errors=err_data if isinstance(err_data, dict) else {"detail": str(err_data)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to join game room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="An unexpected error occurred while joining room.",
+                errors={"detail": str(e)},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class UserLeaveGameRoomView(APIView):
+    """
+    10 & 11. User leaves before game starts -> locked coins released.
+    POST /api/rooms/user/rooms/<room_id_or_code>/leave/
+    Releases eligible locked coins back to user available wallet and updates participation status to LEFT.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        try:
+            room, player = UserGameRoomService.leave_game_room(
+                user=request.user,
+                room_identifier=room_id_or_code
+            )
+            player_data = UserRoomPlayerSerializer(player, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Successfully left room '{room.name}'. Your stake of {player.coins_refunded} coins has been refunded to your wallet.",
+                data={
+                    "room_code": room.room_code,
+                    "room_name": room.name,
+                    "coins_refunded": str(player.coins_refunded),
+                    "participation": player_data
+                }
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to leave game room.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class UserStartGameRoomView(APIView):
+    """
+    12. When the game starts, participation becomes active.
+    POST /api/rooms/user/rooms/<room_id_or_code>/start/
+    Transitions room match status to PLAYING and seated participants to ACTIVE.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, room_id_or_code):
+        try:
+            room, seated_players = UserGameRoomService.start_game(
+                user=request.user,
+                room_identifier=room_id_or_code
+            )
+            players_data = UserRoomPlayerSerializer(seated_players, many=True, context={'request': request}).data
+            return standard_response(
+                success=True,
+                message=f"Game match in room '{room.name}' has started with {len(seated_players)} active players.",
+                data={
+                    "room_code": room.room_code,
+                    "room_name": room.name,
+                    "match_status": room.match_status,
+                    "active_players_count": len(seated_players),
+                    "players": players_data
+                }
+            )
+        except (RoomException, DjangoValidationError) as e:
+            err_detail = getattr(e, 'detail', getattr(e, 'message_dict', str(e)))
+            return standard_response(
+                success=False,
+                message=str(err_detail) if isinstance(err_detail, str) else "Failed to start room match.",
+                errors=err_detail if not isinstance(err_detail, str) else {"detail": err_detail},
+                status_code=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST)
+            )
+
+
+class UserRoomHistoryView(APIView):
+    """
+    Maintain complete room history.
+    GET /api/rooms/user/history/
+    Returns all historical room participations for the logged-in user.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        history_qs = UserGameRoomService.get_user_room_history(
+            user=request.user,
+            filters=request.query_params
+        )
+        paginator = StandardResultsSetPagination()
+        page = paginator.paginate_queryset(history_qs, request)
+        serializer = UserRoomHistorySerializer(page, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class UserCurrentActiveRoomView(APIView):
+    """
+    GET /api/rooms/user/active/
+    Returns currently seated room and seat details if user is in an active/waiting room.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        active_player = UserGameRoomService.get_user_active_room(request.user)
+        if not active_player:
+            return standard_response(
+                success=True,
+                message="User is not currently seated in any room.",
+                data={"active_room": None}
+            )
+
+        data = UserRoomPlayerSerializer(active_player, context={'request': request}).data
+        return standard_response(
+            success=True,
+            message=f"User is seated in room '{active_player.room.name}' at Seat {active_player.seat_number}.",
+            data={"active_room": data}
+        )
+
+
