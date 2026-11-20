@@ -37,7 +37,7 @@ class AdminCreateAgentSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
     mobile = serializers.CharField(max_length=20, required=False, allow_blank=True)
     coins = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, default=Decimal('0.00'))
-    password = serializers.CharField(write_only=True, required=True, style={'input_type': 'password'})
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True, style={'input_type': 'password'})
     confirm_password = serializers.CharField(write_only=True, required=False, allow_blank=True, style={'input_type': 'password'})
     commission_percentage = serializers.DecimalField(
         max_digits=5, decimal_places=2, required=False, default=Decimal('5.00')
@@ -105,10 +105,15 @@ class AdminCreateAgentSerializer(serializers.Serializer):
                 counter += 1
             attrs['username'] = username
 
-        confirm_pwd = attrs.get('confirm_password')
-        if confirm_pwd and attrs['password'] != confirm_pwd:
-            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
-        validate_password_strength(attrs['password'])
+        pwd = attrs.get('password')
+        if not pwd or not str(pwd).strip():
+            pwd = f"Agent@{cleaned_phone[-4:] if len(cleaned_phone) >= 4 else '2026'}"
+            attrs['password'] = pwd
+        else:
+            confirm_pwd = attrs.get('confirm_password')
+            if confirm_pwd and attrs['password'] != confirm_pwd:
+                raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+            validate_password_strength(attrs['password'])
         return attrs
 
 

@@ -121,7 +121,14 @@ class AdminAgentListCreateView(APIView):
         if serializer.is_valid():
             try:
                 agent_user = AgentService.create_agent(serializer.validated_data, admin_user=request.user)
+                agent_user.refresh_from_db()
+                if hasattr(agent_user, 'wallet'):
+                    agent_user.wallet.refresh_from_db()
                 agent_detail = AdminAgentDetailSerializer(agent_user).data
+                # Return the plain temporary password to admin ONCE for distribution to agent
+                temp_pwd = serializer.validated_data.get('password')
+                if temp_pwd:
+                    agent_detail['temporary_password'] = temp_pwd
                 return standard_response(
                     success=True,
                     message=f"Agent '{agent_user.username}' successfully created.",
@@ -129,10 +136,11 @@ class AdminAgentListCreateView(APIView):
                     status_code=status.HTTP_201_CREATED
                 )
             except DjangoValidationError as e:
+                err_dict = e.message_dict if hasattr(e, 'message_dict') else ({"error": list(e.messages)} if hasattr(e, 'messages') else {"error": str(e)})
                 return standard_response(
                     success=False,
                     message="Agent creation validation failed.",
-                    errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                    errors=err_dict,
                     status_code=status.HTTP_400_BAD_REQUEST
                 )
 
