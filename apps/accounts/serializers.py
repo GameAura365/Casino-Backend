@@ -785,3 +785,83 @@ class AdminUserListSerializer(serializers.ModelSerializer):
         return ''
 
 
+class AdminUserCreateSerializer(serializers.Serializer):
+    """
+    Platform Administrator: Register a player/user directly from the Admin Panel.
+    Supports initial coin grant and optional agent binding.
+    """
+    fullName = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    name = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    username = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    phone = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    mobile = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    email = serializers.CharField(required=False, allow_blank=True, max_length=254)
+    password = serializers.CharField(required=False, allow_blank=True, max_length=128)
+    coins = serializers.DecimalField(required=False, max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    balance = serializers.DecimalField(required=False, max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    initial_coins = serializers.DecimalField(required=False, max_digits=15, decimal_places=2, default=Decimal('0.00'))
+    created_by_agent_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    assigned_agent_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    def validate(self, attrs):
+        # Resolve full name
+        full_name = (attrs.get('fullName') or attrs.get('name') or '').strip()
+        if not full_name:
+            full_name = 'Player'
+        attrs['name'] = full_name
+        attrs['fullName'] = full_name
+
+        # Resolve phone/mobile
+        raw_phone = (attrs.get('phone') or attrs.get('mobile') or '').strip().replace(" ", "").replace("-", "")
+        if not raw_phone:
+            raise serializers.ValidationError({"phone": "Phone number is required."})
+        digits = re.sub(r'\D', '', raw_phone)
+        if len(digits) < 10:
+            raise serializers.ValidationError({"phone": "Phone number must contain at least 10 digits."})
+        phone_10 = digits[-10:]
+        if User.objects.filter(phone__endswith=phone_10).exists():
+            raise serializers.ValidationError({"phone": f"A user with phone number ending in '{phone_10}' is already registered."})
+        attrs['phone'] = phone_10
+        attrs['mobile'] = phone_10
+
+        # Resolve username
+        username = (attrs.get('username') or '').strip().lower()
+        if not username:
+            base_slug = re.sub(r'[^a-z0-9_]', '', full_name.lower().replace(' ', '_'))
+            if not base_slug or len(base_slug) < 3:
+                base_slug = f"usr_{phone_10[-4:]}"
+            username = base_slug
+            if User.objects.filter(username__iexact=username).exists():
+                username = f"{base_slug}_{uuid.uuid4().hex[:4]}"
+        else:
+            if User.objects.filter(username__iexact=username).exists():
+                raise serializers.ValidationError({"username": f"Username '{username}' is already taken."})
+        attrs['username'] = username
+
+        # Resolve email
+        email = (attrs.get('email') or '').strip().lower()
+        if not email:
+            email = f"{username}@aura365.exchange"
+        if User.objects.filter(email__iexact=email).exists():
+            email = f"{username}_{uuid.uuid4().hex[:3]}@aura365.exchange"
+        attrs['email'] = email
+
+        # Resolve password
+        pwd = (attrs.get('password') or '').strip()
+        if not pwd or len(pwd) < 6:
+            pwd = f"User@{phone_10[-4:]}!"
+        attrs['password'] = pwd
+
+        # Resolve coins
+        coins_val = Decimal('0.00')
+        for k in ['coins', 'initial_coins', 'balance']:
+            if attrs.get(k) is not None:
+                val = Decimal(str(attrs[k]))
+                if val > Decimal('0.00'):
+                    coins_val = val
+                    break
+        attrs['coins'] = coins_val
+
+        return attrs
+
+

@@ -14,6 +14,7 @@ from rest_framework_simplejwt.views import (
 from apps.accounts.views import (
     AdminLoginView,
     AdminUserListView,
+    AdminUserCreateView,
     AdminUserToggleStatusView,
     UserLoginView,
     UserRegistrationByAgentView,
@@ -118,6 +119,7 @@ urlpatterns = [
     # Admin Authentication & Management API Endpoints
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-root'),
     path('api/admin/users/', AdminUserListView.as_view(), name='admin-users-list-root'),
+    path('api/admin/users/create/', AdminUserCreateView.as_view(), name='admin-users-create-root'),
     path('api/admin/users/<int:user_id>/status/', AdminUserToggleStatusView.as_view(), name='admin-users-status-root'),
     path('api/admin/users/<int:user_id>/toggle-status/', AdminUserToggleStatusView.as_view(), name='admin-users-toggle-status-root'),
     path('api/admin/agents/', AdminAgentListCreateView.as_view(), name='admin-agents-list-root'),

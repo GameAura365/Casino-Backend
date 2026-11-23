@@ -2,7 +2,7 @@
 Authentication, Registration, Profile, and Password Management Views.
 """
 from django.contrib.auth import get_user_model
-from django.db import models
+from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -13,6 +13,8 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.pagination import PageNumberPagination
 from rest_framework_simplejwt.views import TokenRefreshView
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from apps.wallets.services import WalletService
+from apps.wallets.models import WalletTransaction
 
 from .models import UserProfile, PasswordResetRequest
 from .permissions import (
@@ -41,6 +43,7 @@ from .serializers import (
     UserForgotPasswordSerializer,
     PasswordResetRequestSerializer,
     AdminUserListSerializer,
+    AdminUserCreateSerializer,
 )
 from .utils import generate_temporary_password
 
@@ -742,6 +745,85 @@ class AdminUserListView(APIView):
                 "results": serializer.data
             },
             status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        return AdminUserCreateView().post(request)
+
+
+class AdminUserCreateView(APIView):
+    """
+    Platform Administrator: Register a player directly from Admin Panel.
+    API: POST /api/admin/users/
+         POST /api/admin/users/create/
+    Returns user details and plaintext credentials for admin confirmation/copy.
+    """
+    permission_classes = [IsAdminRole]
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = AdminUserCreateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return standard_response(
+                success=False,
+                message="User registration validation failed.",
+                errors=serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        data = serializer.validated_data
+
+        user = User.objects.create_user(
+            username=data['username'],
+            email=data['email'],
+            phone=data['phone'],
+            name=data['name'],
+            password=data['password'],
+            role=User.Role.USER
+        )
+        user.is_active = True
+        user.is_verified = True
+        user.save(update_fields=['is_active', 'is_verified'])
+
+        # Managing agent binding
+        agent_id_raw = data.get('created_by_agent_id') or data.get('assigned_agent_id')
+        agent_user = None
+        if agent_id_raw:
+            clean_agent_str = str(agent_id_raw).strip()
+            if clean_agent_str.isdigit():
+                agent_user = User.objects.filter(role=User.Role.AGENT, id=int(clean_agent_str)).first()
+            if not agent_user:
+                agent_user = User.objects.filter(role=User.Role.AGENT, agent_profile__agent_code__iexact=clean_agent_str).first()
+            if not agent_user:
+                agent_user = User.objects.filter(role=User.Role.AGENT, username__iexact=clean_agent_str).first()
+
+        profile, _ = UserProfile.objects.get_or_create(user=user)
+        if agent_user:
+            profile.agent = agent_user
+            profile.save(update_fields=['agent'])
+
+        # Initial Coins Grant
+        coins_amount = data.get('coins')
+        if coins_amount and coins_amount > 0:
+            WalletService.credit_coins(
+                user=user,
+                amount=coins_amount,
+                category=WalletTransaction.Category.DEPOSIT,
+                description="Welcome bonus / Initial deposit granted by Admin",
+                reference_id=f"ADM-GRANT-{user.id}",
+                performed_by=request.user
+            )
+
+        user.refresh_from_db()
+        response_data = AdminUserListSerializer(user).data
+        response_data['temporary_password'] = data['password']
+        response_data['password'] = data['password']
+
+        return standard_response(
+            success=True,
+            message=f"User '{user.username}' successfully registered by administrator.",
+            data=response_data,
+            status_code=status.HTTP_201_CREATED
         )
 
 
