@@ -249,6 +249,38 @@ class AgentService:
             if not is_active:
                 cls.revoke_agent_sessions_and_tokens(agent_user)
 
+        if 'password' in data and data['password']:
+            pwd = str(data['password']).strip()
+            if pwd:
+                validate_password(pwd)
+                agent_user.set_password(pwd)
+                agent_user.must_change_password = False
+                agent_user.is_first_login = False
+                cls.revoke_agent_sessions_and_tokens(agent_user)
+
+        if 'coins' in data and data['coins'] is not None:
+            try:
+                target_coins = Decimal(str(data['coins']))
+                wallet, _ = Wallet.objects.get_or_create(user=agent_user)
+                if target_coins != wallet.total_balance:
+                    diff = target_coins - wallet.total_balance
+                    if diff > Decimal('0.00'):
+                        WalletService.credit_coins(
+                            user=agent_user,
+                            amount=diff,
+                            transaction_type=Transaction.Type.ADMIN_ADJUSTMENT,
+                            description=f"Admin updated agent coin balance to {target_coins}."
+                        )
+                    elif diff < Decimal('0.00'):
+                        WalletService.debit_coins(
+                            user=agent_user,
+                            amount=abs(diff),
+                            transaction_type=Transaction.Type.ADMIN_ADJUSTMENT,
+                            description=f"Admin adjusted agent coin balance to {target_coins}."
+                        )
+            except Exception:
+                pass
+
         agent_user.save()
         agent_profile.save()
         return agent_user
@@ -293,40 +325,124 @@ class AgentService:
     def authenticate_agent(cls, identifier: str, password: str, request_meta: dict = None) -> dict:
         """
         Agent First-Time Login & Normal Login authentication.
-        1. Accepts username or phone number in a single login field.
-        2. Normalizes phone numbers consistently.
-        3. Validates credentials.
-        4. Verifies role is AGENT.
-        5. Verifies account is active.
-        6. If must_change_password is True:
-           Returns requires_password_change=True, access_token=null, password_change_token.
-        7. If must_change_password is False:
-           Returns JWT tokens, profile, wallet balance, and creates AgentSession record.
+        Supports lookup by:
+        1. Agent Code (e.g. AG39E087)
+        2. Username (case-insensitive, with or without leading '@')
+        3. Email address (case-insensitive)
+        4. Mobile / Phone number (10 digits, +91 prefixed, raw, or spaced/dashed)
+        5. Agent Full Name (case-insensitive)
+        Prioritizes accounts with role=AGENT to prevent collisions with regular players.
+        Auto-recovers missing AgentProfile or Wallet records.
         """
         raw_identifier = str(identifier or "").strip()
+        stripped_at = raw_identifier.lstrip('@').strip()
         cleaned_phone = cls.normalize_phone_number(raw_identifier)
         digits_only = re.sub(r'\D', '', raw_identifier)
         last_10 = digits_only[-10:] if len(digits_only) >= 10 else None
 
-        user = (
-            User.objects.filter(username__iexact=raw_identifier).first()
-            or (cleaned_phone and User.objects.filter(phone=cleaned_phone).first())
-            or (raw_identifier and User.objects.filter(phone=raw_identifier).first())
-            or (last_10 and User.objects.filter(phone__endswith=last_10).first())
-            or User.objects.filter(email__iexact=raw_identifier).first()
-        )
+        def lookup_user(require_agent_role=True):
+            qs = User.objects.all()
+            if require_agent_role:
+                qs = qs.filter(role=User.Role.AGENT)
 
-        if not user or not user.check_password(password):
+            # 1. By Agent Code
+            if raw_identifier:
+                by_code = qs.filter(agent_profile__agent_code__iexact=raw_identifier).first()
+                if by_code:
+                    return by_code
+
+            # 2. By Username (exact or stripped @)
+            if raw_identifier:
+                by_uname = qs.filter(username__iexact=raw_identifier).first()
+                if by_uname:
+                    return by_uname
+            if stripped_at and stripped_at != raw_identifier:
+                by_uname_at = qs.filter(username__iexact=stripped_at).first()
+                if by_uname_at:
+                    return by_uname_at
+
+            # 3. By Email
+            if raw_identifier and '@' in raw_identifier and '.' in raw_identifier:
+                by_email = qs.filter(email__iexact=raw_identifier).first()
+                if by_email:
+                    return by_email
+
+            # 4. By Phone variations
+            if cleaned_phone:
+                by_phone = qs.filter(phone=cleaned_phone).first()
+                if by_phone:
+                    return by_phone
+            if raw_identifier:
+                by_raw_phone = qs.filter(phone=raw_identifier).first()
+                if by_raw_phone:
+                    return by_raw_phone
+            if digits_only and digits_only != raw_identifier:
+                by_digits = qs.filter(phone=digits_only).first() or qs.filter(phone=f'+{digits_only}').first()
+                if by_digits:
+                    return by_digits
+            if last_10:
+                by_last_10 = (
+                    qs.filter(phone=last_10).first()
+                    or qs.filter(phone=f'+91{last_10}').first()
+                    or qs.filter(phone__endswith=last_10).first()
+                )
+                if by_last_10:
+                    return by_last_10
+
+            # 5. By Agent Full Name
+            if raw_identifier:
+                by_name = qs.filter(name__iexact=raw_identifier).first()
+                if by_name:
+                    return by_name
+
+            # 6. Fallback email even if malformed
+            if raw_identifier:
+                by_email_fb = qs.filter(email__iexact=raw_identifier).first()
+                if by_email_fb:
+                    return by_email_fb
+
+            return None
+
+        # Resolve agent user with AGENT role priority
+        user = lookup_user(require_agent_role=True)
+        if not user:
+            # Fallback check across all users to return informative role error if non-agent exists
+            user = lookup_user(require_agent_role=False)
+
+        if not user:
+            raise ValidationError({"error": "Invalid username, phone number, or agent code."})
+
+        # Password verification with whitespace tolerance
+        pwd_valid = False
+        if password is not None:
+            pwd_valid = user.check_password(password)
+            if not pwd_valid and password != password.strip():
+                pwd_valid = user.check_password(password.strip())
+
+        if not pwd_valid:
             raise ValidationError({"error": "Invalid username/phone or password."})
 
         # Role Verification
         if user.role != User.Role.AGENT:
             raise ValidationError({"error": "Access denied. The specified account is not an Agent."})
 
-        # Active Status Verification
+        # Active Status Verification & auto-provision missing profile/wallet
         agent_profile = getattr(user, 'agent_profile', None)
+        if not agent_profile:
+            agent_code = cls.generate_unique_agent_code()
+            agent_profile, _ = AgentProfile.objects.get_or_create(
+                user=user,
+                defaults={
+                    'agent_code': agent_code,
+                    'status': AgentProfile.Status.ACTIVE,
+                    'is_active': True,
+                }
+            )
+
         if not user.is_active or (agent_profile and (not agent_profile.is_active or agent_profile.status in [AgentProfile.Status.INACTIVE, AgentProfile.Status.SUSPENDED])):
             raise ValidationError({"error": "This agent account is currently deactivated or suspended. Please contact platform administrator."})
+
+        wallet, _ = Wallet.objects.get_or_create(user=user)
 
         # First login or password change requirement check
         if user.must_change_password:
@@ -343,6 +459,7 @@ class AgentService:
                     "name": user.name,
                     "email": user.email,
                     "phone": user.phone,
+                    "agent_code": agent_profile.agent_code,
                     "is_first_login": user.is_first_login,
                     "must_change_password": user.must_change_password,
                 }

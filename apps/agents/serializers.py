@@ -124,6 +124,8 @@ class AdminUpdateAgentSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=150, required=False)
     email = serializers.EmailField(required=False)
     phone = serializers.CharField(max_length=20, required=False)
+    password = serializers.CharField(max_length=128, required=False, allow_blank=True, write_only=True)
+    coins = serializers.DecimalField(max_digits=15, decimal_places=2, required=False)
     commission_percentage = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
     parent_agent_code = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
     can_manage_user_status = serializers.BooleanField(required=False)
@@ -304,7 +306,7 @@ class AdminAgentDetailSerializer(serializers.ModelSerializer):
 
 class AgentLoginSerializer(serializers.Serializer):
     """
-    Agent login serializer: Accepts username, email, or phone number in login fields.
+    Agent login serializer: Accepts username, agent code, email, or phone number in login fields.
     """
     username_or_phone = serializers.CharField(
         required=False,
@@ -319,7 +321,7 @@ class AgentLoginSerializer(serializers.Serializer):
     identifier = serializers.CharField(
         required=False,
         allow_blank=True,
-        help_text="Alias for username/email/phone"
+        help_text="Alias for username/email/phone/agent_code"
     )
     username = serializers.CharField(
         required=False,
@@ -341,6 +343,16 @@ class AgentLoginSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Agent Phone"
     )
+    agent_code = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Agent Code"
+    )
+    name = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Agent Full Name"
+    )
     password = serializers.CharField(
         required=True,
         write_only=True,
@@ -356,9 +368,11 @@ class AgentLoginSerializer(serializers.Serializer):
             or attrs.get('email')
             or attrs.get('mobile')
             or attrs.get('phone')
+            or attrs.get('agent_code')
+            or attrs.get('name')
         )
         if not id_val or not str(id_val).strip():
-            raise serializers.ValidationError({"username_or_phone": "Please provide your username, email, or phone number."})
+            raise serializers.ValidationError({"username_or_phone": "Please provide your username, phone number, or agent code."})
         attrs['resolved_identifier'] = str(id_val).strip()
         return attrs
 
