@@ -5,8 +5,11 @@ from .views import (
     AdminGameRoomPlayerRemoveView,
     AdminGameRoomPlayersView,
     AdminGameRoomToggleStatusView,
+    AdminMatchRoomActionView,
+    AdminMatchRoomListCreateView,
     PublicGameRoomDetailView,
     PublicGameRoomListView,
+    PublicHeroBannersView,
     RoomCancelView,
     RoomDetailView,
     RoomJoinView,
@@ -55,11 +58,21 @@ urlpatterns = [
     # ========================================================================
     # Admin Room Management Endpoints (Strictly Restricted to IsAdminRole)
     # ========================================================================
-    path('admin/', AdminGameRoomListCreateView.as_view(), name='admin-room-list-create'),
+    path('admin/', AdminMatchRoomListCreateView.as_view(), name='admin-room-list-create'),
+    path('admin/matches/', AdminMatchRoomListCreateView.as_view(), name='admin-match-room-list-create'),
+    path('admin/matches/<str:room_id>/simulate-join/', AdminMatchRoomActionView.as_view(), {'action': 'simulate-join'}, name='admin-match-room-simulate-join'),
+    path('admin/matches/<str:room_id>/reset-joined/', AdminMatchRoomActionView.as_view(), {'action': 'reset-joined'}, name='admin-match-room-reset-joined'),
+    path('admin/matches/<str:room_id>/', AdminMatchRoomActionView.as_view(), name='admin-match-room-detail-action'),
     path('admin/<str:room_id_or_code>/', AdminGameRoomDetailView.as_view(), name='admin-room-detail'),
     path('admin/<str:room_id_or_code>/toggle-status/', AdminGameRoomToggleStatusView.as_view(), name='admin-room-toggle-status'),
     path('admin/<str:room_id_or_code>/players/', AdminGameRoomPlayersView.as_view(), name='admin-room-players'),
     path('admin/<str:room_id_or_code>/players/<int:player_id>/remove/', AdminGameRoomPlayerRemoveView.as_view(), name='admin-room-player-remove'),
+
+    # ========================================================================
+    # Public Hero Section Banners
+    # ========================================================================
+    path('hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners'),
+    path('hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias'),
 
     # ========================================================================
     # Public Platform GameRoom Tables

@@ -1359,3 +1359,342 @@ class UserGameRoomService:
         ).select_related('room', 'room__game').first()
 
 
+# ============================================================================
+# Admin Match / Room Management & Hero Section Integration
+# ============================================================================
+
+DEFAULT_GAME_BANNERS = {
+    'Teen Patti': 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="%230f172a"/><stop offset="50%" stop-color="%231e3a8a"/><stop offset="100%" stop-color="%233b82f6"/></linearGradient></defs><rect width="1200" height="400" fill="url(%23g1)"/><text x="600" y="180" text-anchor="middle" fill="%23ffffff" font-family="system-ui, sans-serif" font-weight="900" font-size="52" letter-spacing="2">TEEN PATTI MASTER</text><text x="600" y="240" text-anchor="middle" fill="%2393c5fd" font-family="system-ui, sans-serif" font-weight="600" font-size="24">6 PLAYERS · CLASSIC MULTIPLAYER ROOM</text></svg>',
+    'Rummy': 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="%23064e3b"/><stop offset="50%" stop-color="%23065f46"/><stop offset="100%" stop-color="%2310b981"/></linearGradient></defs><rect width="1200" height="400" fill="url(%23g2)"/><text x="600" y="180" text-anchor="middle" fill="%23ffffff" font-family="system-ui, sans-serif" font-weight="900" font-size="52" letter-spacing="2">ROYAL RUMMY CHAMPION</text><text x="600" y="240" text-anchor="middle" fill="%23a7f3d0" font-family="system-ui, sans-serif" font-weight="600" font-size="24">13-CARD DEALS &amp; POOL RUMMY ARENA</text></svg>',
+    'Dragon Tiger': 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="%237f1d1d"/><stop offset="50%" stop-color="%23991b1b"/><stop offset="100%" stop-color="%23ef4444"/></linearGradient></defs><rect width="1200" height="400" fill="url(%23g3)"/><text x="600" y="180" text-anchor="middle" fill="%23ffffff" font-family="system-ui, sans-serif" font-weight="900" font-size="52" letter-spacing="2">DRAGON TIGER LIVE</text><text x="600" y="240" text-anchor="middle" fill="%23fecaca" font-family="system-ui, sans-serif" font-weight="600" font-size="24">FAST-PACED TWO-CARD HIGH DUEL ARENA</text></svg>',
+    'Lucky 7': 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="%2378350f"/><stop offset="50%" stop-color="%23b45309"/><stop offset="100%" stop-color="%23f59e0b"/></linearGradient></defs><rect width="1200" height="400" fill="url(%23g4)"/><text x="600" y="180" text-anchor="middle" fill="%23ffffff" font-family="system-ui, sans-serif" font-weight="900" font-size="52" letter-spacing="2">LUCKY 7 CLASSIC</text><text x="600" y="240" text-anchor="middle" fill="%23fde68a" font-family="system-ui, sans-serif" font-weight="600" font-size="24">HIGH-LOW 7 LIVE TABLE ARENA</text></svg>',
+    'Andar Bahar': 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="g5" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="%234c1d95"/><stop offset="50%" stop-color="%236d28d9"/><stop offset="100%" stop-color="%238b5cf6"/></linearGradient></defs><rect width="1200" height="400" fill="url(%23g5)"/><text x="600" y="180" text-anchor="middle" fill="%23ffffff" font-family="system-ui, sans-serif" font-weight="900" font-size="52" letter-spacing="2">ANDAR BAHAR LIVE</text><text x="600" y="240" text-anchor="middle" fill="%23ddd6fe" font-family="system-ui, sans-serif" font-weight="600" font-size="24">INSTANT LIVE KATTI SHOWDOWN</text></svg>',
+}
+
+
+def get_game_slug_and_route(game_title_or_slug: str):
+    title = str(game_title_or_slug).lower().strip().replace('-', '').replace(' ', '').replace('_', '')
+    if 'teen' in title or 'patti' in title:
+        return 'teenpatti', '/casino/teenpatti'
+    if 'rummy' in title:
+        return 'rummy', '/casino/rummy'
+    if 'dragon' in title or 'tiger' in title:
+        return 'dragontiger', '/casino/dragontiger'
+    if 'lucky' in title or '7' in title:
+        return 'lucky7', '/casino/lucky7'
+    if 'andar' in title or 'bahar' in title:
+        return 'andharbahar', '/casino/andharbahar'
+    return 'casino', '/casino'
+
+
+def ensure_default_games():
+    """
+    Guarantees standard playable games exist in MySQL so room creation never fails.
+    """
+    import random
+    game_configs = [
+        {
+            'slug': 'teen-patti',
+            'title': 'Teen Patti',
+            'game_type': Game.GameType.TEEN_PATTI,
+            'min_entry_coins': Decimal('1.00'),
+            'max_entry_coins': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 6,
+            'supported_player_counts': [2, 6],
+            'is_active': True,
+            'status': Game.Status.ACTIVE,
+        },
+        {
+            'slug': 'rummy',
+            'title': 'Rummy',
+            'game_type': Game.GameType.RUMMY,
+            'min_entry_coins': Decimal('1.00'),
+            'max_entry_coins': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 6,
+            'supported_player_counts': [2, 6],
+            'is_active': True,
+            'status': Game.Status.ACTIVE,
+        },
+        {
+            'slug': 'dragon-tiger',
+            'title': 'Dragon Tiger',
+            'game_type': Game.GameType.CUSTOM,
+            'min_entry_coins': Decimal('1.00'),
+            'max_entry_coins': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 100,
+            'supported_player_counts': [2, 100],
+            'is_active': True,
+            'status': Game.Status.ACTIVE,
+        },
+        {
+            'slug': 'lucky-7',
+            'title': 'Lucky 7',
+            'game_type': Game.GameType.CUSTOM,
+            'min_entry_coins': Decimal('1.00'),
+            'max_entry_coins': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 100,
+            'supported_player_counts': [2, 100],
+            'is_active': True,
+            'status': Game.Status.ACTIVE,
+        },
+        {
+            'slug': 'andar-bahar',
+            'title': 'Andar Bahar',
+            'game_type': Game.GameType.CUSTOM,
+            'min_entry_coins': Decimal('1.00'),
+            'max_entry_coins': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 100,
+            'supported_player_counts': [2, 100],
+            'is_active': True,
+            'status': Game.Status.ACTIVE,
+        },
+    ]
+
+    for cfg in game_configs:
+        g = Game.objects.filter(models.Q(slug=cfg['slug']) | models.Q(title__iexact=cfg['title'])).first()
+        if not g:
+            Game.objects.create(**cfg)
+        else:
+            updated = False
+            if not g.is_active or g.status != Game.Status.ACTIVE:
+                g.is_active = True
+                g.status = Game.Status.ACTIVE
+                updated = True
+            if g.min_entry_coins > Decimal('10.00') or g.max_entry_coins < Decimal('50000.00'):
+                g.min_entry_coins = Decimal('1.00')
+                g.max_entry_coins = Decimal('1000000.00')
+                updated = True
+            if updated:
+                g.save()
+
+
+class AdminMatchRoomService:
+    """
+    Dedicated service for Admin Room / Match Management & Hero Section distribution.
+    """
+
+    @classmethod
+    def resolve_game(cls, game_title_or_id):
+        ensure_default_games()
+        if isinstance(game_title_or_id, int) or (isinstance(game_title_or_id, str) and str(game_title_or_id).isdigit()):
+            return Game.objects.get(id=int(game_title_or_id))
+
+        title_str = str(game_title_or_id).strip()
+        g = Game.objects.filter(
+            models.Q(title__iexact=title_str) | models.Q(slug__iexact=title_str)
+        ).first()
+        if not g:
+            slug_key, _ = get_game_slug_and_route(title_str)
+            g = Game.objects.filter(slug__icontains=slug_key).first()
+        if not g:
+            g = Game.objects.first()
+        return g
+
+    @classmethod
+    def format_match_dto(cls, room: GameRoom) -> dict:
+        import random
+        custom_rules = room.custom_rules or {}
+        game_title = room.game.title if room.game else "Casino Room"
+        banner_img = custom_rules.get("banner_image")
+        if not banner_img or banner_img.startswith("blob:"):
+            banner_img = DEFAULT_GAME_BANNERS.get(game_title) or (room.game.banner.url if room.game and room.game.banner else DEFAULT_GAME_BANNERS['Teen Patti'])
+
+        bot_count = 0
+        if hasattr(room, 'bot_config') and room.bot_config:
+            bot_count = room.bot_config.bot_count
+        else:
+            bot_count = int(custom_rules.get("bots", 0))
+
+        date_time = custom_rules.get("date_time")
+        if not date_time:
+            date_time = room.started_at.isoformat() if room.started_at else room.created_at.isoformat()
+
+        status_val = custom_rules.get("status") or ("Live" if room.match_status == GameRoom.MatchStatus.PLAYING else "Scheduled")
+
+        return {
+            "id": f"room-{room.id}",
+            "gameTitle": game_title,
+            "bannerImage": banner_img,
+            "dateTime": date_time,
+            "seatingCapacity": room.max_players,
+            "bots": bot_count,
+            "usersPerRoom": int(custom_rules.get("users_per_room", max(1, room.max_players - bot_count))),
+            "joinedUsers": int(custom_rules.get("joined_users", 0)),
+            "minCoins": float(room.min_entry_coins),
+            "maxCoins": float(room.max_entry_coins),
+            "status": status_val,
+            "createdAt": room.created_at.isoformat(),
+        }
+
+    @classmethod
+    @transaction.atomic
+    def create_match(cls, admin_user, data: dict) -> GameRoom:
+        import random
+        ensure_default_games()
+        game_title = data.get("gameTitle") or data.get("game") or "Teen Patti"
+        game = cls.resolve_game(game_title)
+
+        min_coins = Decimal(str(data.get("minCoins") or data.get("min_entry_coins") or "100.00"))
+        max_coins = Decimal(str(data.get("maxCoins") or data.get("max_entry_coins") or "10000.00"))
+        if min_coins <= Decimal('0.00'):
+            min_coins = Decimal('100.00')
+        if max_coins < min_coins:
+            max_coins = min_coins * 10
+
+        is_card_game = game.title in ['Teen Patti', 'Rummy']
+        seating_capacity = int(data.get("seatingCapacity") or data.get("max_players") or (6 if is_card_game else 100))
+        bots = int(data.get("bots") or 0)
+        users_per_room = int(data.get("usersPerRoom") or (seating_capacity - bots if is_card_game else seating_capacity))
+
+        banner_image = data.get("bannerImage") or data.get("banner_image") or ""
+        if not banner_image or banner_image.startswith("blob:"):
+            banner_image = DEFAULT_GAME_BANNERS.get(game.title, DEFAULT_GAME_BANNERS['Teen Patti'])
+
+        date_time = data.get("dateTime") or data.get("date_time") or timezone.now().isoformat()
+        custom_name = data.get("name") or f"{game.title} Room #{random.randint(100, 999)}"
+
+        # Ensure unique name per game
+        base_name = custom_name
+        counter = 1
+        while GameRoom.objects.filter(game=game, name=custom_name).exists():
+            custom_name = f"{base_name} ({counter})"
+            counter += 1
+
+        room = GameRoom.objects.create(
+            game=game,
+            name=custom_name,
+            room_code=generate_unique_gameroom_code(),
+            description=data.get("description", f"Scheduled {game.title} Room"),
+            min_entry_coins=min_coins,
+            max_entry_coins=max_coins,
+            entry_fee_coins=min_coins,
+            min_players=2,
+            max_players=seating_capacity,
+            is_active=True,
+            status=GameRoom.Status.ACTIVE,
+            match_status=GameRoom.MatchStatus.WAITING,
+            created_by=admin_user if admin_user and getattr(admin_user, 'is_authenticated', False) else None,
+            custom_rules={
+                "banner_image": banner_image,
+                "date_time": date_time,
+                "bots": bots,
+                "users_per_room": users_per_room,
+                "joined_users": 0,
+                "status": "Scheduled"
+            }
+        )
+
+        if bots > 0:
+            RoomBotConfiguration.objects.create(
+                room=room,
+                bot_count=bots,
+                is_bot_allowed=True,
+                bot_difficulty=RoomBotConfiguration.Difficulty.MEDIUM,
+                bot_min_balance_coins=min_coins * 10
+            )
+
+        return room
+
+    @classmethod
+    def list_matches(cls, search: str = "", game_filter: str = ""):
+        ensure_default_games()
+        qs = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config', 'created_by').order_by('-created_at')
+        if search:
+            qs = qs.filter(
+                models.Q(name__icontains=search) |
+                models.Q(room_code__icontains=search) |
+                models.Q(game__title__icontains=search)
+            )
+        if game_filter:
+            qs = qs.filter(game__title__iexact=game_filter)
+        return qs
+
+    @classmethod
+    def resolve_room(cls, room_identifier):
+        clean_id = str(room_identifier).strip()
+        if clean_id.lower().startswith("room-"):
+            clean_id = clean_id[5:]
+        if clean_id.isdigit():
+            return GameRoom.objects.select_related('game', 'bot_config').get(id=int(clean_id))
+        return GameRoom.objects.select_related('game', 'bot_config').get(room_code__iexact=clean_id)
+
+    @classmethod
+    def simulate_join(cls, room_identifier):
+        room = cls.resolve_room(room_identifier)
+        custom_rules = room.custom_rules or {}
+        joined = int(custom_rules.get("joined_users", 0)) + 1
+        custom_rules["joined_users"] = joined
+        custom_rules["status"] = "Live"
+        room.custom_rules = custom_rules
+        room.match_status = GameRoom.MatchStatus.PLAYING
+        room.save(update_fields=['custom_rules', 'match_status', 'updated_at'])
+        return room
+
+    @classmethod
+    def reset_joined(cls, room_identifier):
+        room = cls.resolve_room(room_identifier)
+        custom_rules = room.custom_rules or {}
+        custom_rules["joined_users"] = 0
+        custom_rules["status"] = "Scheduled"
+        room.custom_rules = custom_rules
+        room.match_status = GameRoom.MatchStatus.WAITING
+        room.save(update_fields=['custom_rules', 'match_status', 'updated_at'])
+        return room
+
+    @classmethod
+    def delete_room(cls, room_identifier):
+        room = cls.resolve_room(room_identifier)
+        room.is_active = False
+        room.status = GameRoom.Status.INACTIVE
+        room.save(update_fields=['is_active', 'status', 'updated_at'])
+        return room
+
+
+class HeroBannerService:
+    """
+    Public service providing hero banners for the user portal hero section.
+    """
+
+    @classmethod
+    def get_hero_banners(cls) -> list:
+        ensure_default_games()
+        rooms = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config').order_by('-created_at')[:8]
+        banners = []
+
+        for r in rooms:
+            custom_rules = r.custom_rules or {}
+            game_title = r.game.title if r.game else "Live Game"
+            game_slug, game_route = get_game_slug_and_route(game_title)
+            banner_img = custom_rules.get("banner_image")
+            if not banner_img or banner_img.startswith("blob:"):
+                banner_img = DEFAULT_GAME_BANNERS.get(game_title, DEFAULT_GAME_BANNERS['Teen Patti'])
+
+            status_str = custom_rules.get("status", "Live")
+            min_c = int(r.min_entry_coins)
+            max_c = int(r.max_entry_coins)
+
+            banners.append({
+                "id": f"room-{r.id}",
+                "image": banner_img,
+                "title": f"{game_title} Live Arena",
+                "subtitle": f"Stakes: {min_c:,} – {max_c:,} Coins • {status_str}",
+                "link": game_route,
+                "category": game_slug,
+                "tag": "LIVE ROOM" if status_str.lower() == 'live' else "SCHEDULED",
+                "gameTitle": game_title,
+                "minCoins": float(r.min_entry_coins),
+                "maxCoins": float(r.max_entry_coins),
+                "status": status_str,
+                "joinedUsers": int(custom_rules.get("joined_users", 0)),
+                "dateTime": custom_rules.get("date_time", "")
+            })
+
+        return banners
+
+
+

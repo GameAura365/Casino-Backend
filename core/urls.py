@@ -52,6 +52,11 @@ from apps.notifications.views import (
     NotificationUnreadCountView,
     NotificationMarkReadView,
 )
+from apps.rooms.views import (
+    AdminMatchRoomListCreateView,
+    AdminMatchRoomActionView,
+    PublicHeroBannersView,
+)
 
 
 def api_root_view(request):
@@ -133,6 +138,16 @@ urlpatterns = [
     path('api/admin/coin-requests/<str:request_id>/approved/', AdminApproveCoinRequestView.as_view(), name='admin-coin-requests-approved-root'),
     path('api/admin/coin-requests/<str:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-reject-root'),
     path('api/admin/coin-requests/<str:request_id>/rejected/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-rejected-root'),
+
+    # Admin Match & Platform Rooms API Endpoints
+    path('api/admin/rooms/', AdminMatchRoomListCreateView.as_view(), name='admin-rooms-list-create-root'),
+    path('api/admin/rooms/<str:room_id>/simulate-join/', AdminMatchRoomActionView.as_view(), {'action': 'simulate-join'}, name='admin-rooms-simulate-join-root'),
+    path('api/admin/rooms/<str:room_id>/reset-joined/', AdminMatchRoomActionView.as_view(), {'action': 'reset-joined'}, name='admin-rooms-reset-joined-root'),
+    path('api/admin/rooms/<str:room_id>/', AdminMatchRoomActionView.as_view(), name='admin-rooms-action-root'),
+
+    # Public User Hero Section Banners
+    path('api/rooms/hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners-root'),
+    path('api/rooms/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias-root'),
 
     # Agent Authentication & Self Operations API Endpoints (/api/agent/...)
     path('api/agent/login/', AgentAuthLoginView.as_view(), name='agent-login-root'),

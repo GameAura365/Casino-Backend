@@ -34,7 +34,13 @@ from .serializers import (
     UserRoomHistorySerializer,
     UserRoomPlayerSerializer,
 )
-from .services import AdminGameRoomService, RoomService, UserGameRoomService
+from .services import (
+    AdminGameRoomService,
+    AdminMatchRoomService,
+    HeroBannerService,
+    RoomService,
+    UserGameRoomService,
+)
 
 
 def standard_response(success=True, message="", data=None, errors=None, status_code=status.HTTP_200_OK):
@@ -814,5 +820,121 @@ class UserCurrentActiveRoomView(APIView):
             message=f"User is seated in room '{active_player.room.name}' at Seat {active_player.seat_number}.",
             data={"active_room": data}
         )
+
+
+# ============================================================================
+# Admin Match / Room Management & Hero Section Views
+# ============================================================================
+
+class AdminMatchRoomListCreateView(APIView):
+    """
+    Admin endpoints for managing and creating platform match rooms.
+    GET /api/rooms/admin/ -> list match rooms
+    POST /api/rooms/admin/ -> create match room
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        search = request.query_params.get('search', '')
+        game_filter = request.query_params.get('game', '') or request.query_params.get('gameTitle', '')
+        rooms = AdminMatchRoomService.list_matches(search=search, game_filter=game_filter)
+        data = [AdminMatchRoomService.format_match_dto(r) for r in rooms]
+        return standard_response(
+            success=True,
+            message="Rooms retrieved successfully.",
+            data=data,
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        try:
+            admin_user = request.user if request.user and request.user.is_authenticated else None
+            room = AdminMatchRoomService.create_match(admin_user=admin_user, data=request.data)
+            data = AdminMatchRoomService.format_match_dto(room)
+            return standard_response(
+                success=True,
+                message=f"Room for '{room.game.title}' successfully created and scheduled!",
+                data=data,
+                status_code=status.HTTP_201_CREATED
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                errors={"detail": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AdminMatchRoomActionView(APIView):
+    """
+    Admin action endpoints for room simulate-join, reset, and delete.
+    POST /api/rooms/admin/<room_id>/simulate-join/
+    POST /api/rooms/admin/<room_id>/reset-joined/
+    DELETE /api/rooms/admin/<room_id>/
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request, room_id, action=None):
+        action = action or request.data.get('action') or request.query_params.get('action')
+        try:
+            if action in ['simulate-join', 'simulate_join', 'increment', 'join']:
+                room = AdminMatchRoomService.simulate_join(room_id)
+            elif action in ['reset-joined', 'reset_joined', 'reset']:
+                room = AdminMatchRoomService.reset_joined(room_id)
+            else:
+                room = AdminMatchRoomService.resolve_room(room_id)
+
+            data = AdminMatchRoomService.format_match_dto(room)
+            return standard_response(
+                success=True,
+                message="Room updated successfully.",
+                data=data,
+                status_code=status.HTTP_200_OK
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                errors={"detail": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+    def delete(self, request, room_id, action=None):
+        try:
+            AdminMatchRoomService.delete_room(room_id)
+            return standard_response(
+                success=True,
+                message=f"Room '{room_id}' deleted successfully.",
+                status_code=status.HTTP_200_OK
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                errors={"detail": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class PublicHeroBannersView(APIView):
+    """
+    Public endpoint providing hero section banners for the user portal.
+    GET /api/rooms/hero-banners/
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        banners = HeroBannerService.get_hero_banners()
+        return standard_response(
+            success=True,
+            message="Hero banners retrieved successfully.",
+            data={
+                "banners": banners,
+                "count": len(banners)
+            },
+            status_code=status.HTTP_200_OK
+        )
+
 
 
