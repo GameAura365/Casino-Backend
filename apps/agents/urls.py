@@ -113,11 +113,13 @@ urlpatterns = [
     path('coin-requests/', AgentCoinRequestListCreateView.as_view(), name='agent-coin-requests-list-create'),
 
     # 4.2 View individual coin request details
-    path('coin-requests/<int:request_id>/', AgentCoinRequestDetailView.as_view(), name='agent-coin-request-detail'),
+    path('coin-requests/<str:request_id>/', AgentCoinRequestDetailView.as_view(), name='agent-coin-request-detail'),
 
     # 4.3 Admin approves request (Credits coins, writes ledger entry, notifies agent)
-    path('coin-requests/<int:request_id>/approve/', AdminApproveCoinRequestView.as_view(), name='admin-approve-coin-request'),
+    path('coin-requests/<str:request_id>/approve/', AdminApproveCoinRequestView.as_view(), name='admin-approve-coin-request'),
+    path('coin-requests/<str:request_id>/approved/', AdminApproveCoinRequestView.as_view(), name='admin-approve-coin-request-alias'),
 
     # 4.4 Admin rejects request (No coins credited, records reason, notifies agent)
-    path('coin-requests/<int:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-reject-coin-request'),
+    path('coin-requests/<str:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-reject-coin-request'),
+    path('coin-requests/<str:request_id>/rejected/', AdminRejectCoinRequestView.as_view(), name='admin-reject-coin-request-alias'),
 ]

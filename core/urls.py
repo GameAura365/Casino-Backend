@@ -35,6 +35,7 @@ from apps.agents.views import (
     AdminAgentPasswordRequestApproveView,
     AdminAgentPasswordRequestRejectView,
     AgentCoinRequestListCreateView,
+    AgentCoinRequestDetailView,
     AdminApproveCoinRequestView,
     AdminRejectCoinRequestView,
     AgentAuthLoginView,
@@ -128,8 +129,10 @@ urlpatterns = [
 
     # Admin Agent Coin Purchase Requests API Endpoints
     path('api/admin/coin-requests/', AgentCoinRequestListCreateView.as_view(), name='admin-coin-requests-list-root'),
-    path('api/admin/coin-requests/<int:request_id>/approve/', AdminApproveCoinRequestView.as_view(), name='admin-coin-requests-approve-root'),
-    path('api/admin/coin-requests/<int:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-reject-root'),
+    path('api/admin/coin-requests/<str:request_id>/approve/', AdminApproveCoinRequestView.as_view(), name='admin-coin-requests-approve-root'),
+    path('api/admin/coin-requests/<str:request_id>/approved/', AdminApproveCoinRequestView.as_view(), name='admin-coin-requests-approved-root'),
+    path('api/admin/coin-requests/<str:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-reject-root'),
+    path('api/admin/coin-requests/<str:request_id>/rejected/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-rejected-root'),
 
     # Agent Authentication & Self Operations API Endpoints (/api/agent/...)
     path('api/agent/login/', AgentAuthLoginView.as_view(), name='agent-login-root'),
@@ -143,6 +146,8 @@ urlpatterns = [
     path('api/agent/users/<int:user_id>/', AgentUserDetailUpdateView.as_view(), name='agent-user-detail-root'),
     path('api/agent/users/<int:user_id>/status/', AgentUserToggleStatusView.as_view(), name='agent-user-status-root'),
     path('api/agent/users/<int:user_id>/toggle-status/', AgentUserToggleStatusView.as_view(), name='agent-user-toggle-status-root'),
+    path('api/agent/coin-requests/', AgentCoinRequestListCreateView.as_view(), name='agent-coin-requests-root'),
+    path('api/agent/coin-requests/<str:request_id>/', AgentCoinRequestDetailView.as_view(), name='agent-coin-requests-detail-root'),
     path('api/agent/notifications/', NotificationListView.as_view(), name='agent-notifications-root'),
     path('api/agent/notifications/unread-count/', NotificationUnreadCountView.as_view(), name='agent-notifications-unread-count-root'),
     path('api/agent/notifications/<int:notification_id>/read/', NotificationMarkReadView.as_view(), name='agent-notifications-mark-read-root'),

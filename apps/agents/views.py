@@ -1096,7 +1096,12 @@ class AgentCoinRequestDetailView(APIView):
     permission_classes = [IsAgentOrAdmin]
 
     def get(self, request, request_id):
-        coin_req = get_object_or_404(AgentCoinRequest, id=request_id)
+        req_str = str(request_id).strip()
+        clean_digits = req_str.replace("CR-", "").strip()
+        if clean_digits.isdigit():
+            coin_req = get_object_or_404(AgentCoinRequest, id=int(clean_digits))
+        else:
+            coin_req = get_object_or_404(AgentCoinRequest, request_id=req_str)
 
         # Agent isolation
         if request.user.is_agent_role and not request.user.is_admin_role:
@@ -1127,13 +1132,19 @@ class AdminApproveCoinRequestView(APIView):
         serializer = AdminApproveCoinRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         admin_remarks = serializer.validated_data.get('admin_remarks', '')
+        amount = serializer.validated_data.get('amount')
 
         try:
             coin_req, tx = AgentCoinPurchaseService.approve_coin_request(
                 request_id=request_id,
                 admin_user=request.user,
-                admin_remarks=admin_remarks
+                admin_remarks=admin_remarks,
+                amount=amount
             )
+            # Ensure fresh wallet balance is retrieved from DB
+            if hasattr(coin_req.agent, 'wallet'):
+                coin_req.agent.wallet.refresh_from_db()
+
             return standard_response(
                 success=True,
                 message=f"Request {coin_req.request_id} approved. Successfully credited {coin_req.amount} coins to Agent {coin_req.agent.username}.",
@@ -1174,7 +1185,7 @@ class AdminRejectCoinRequestView(APIView):
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
-        admin_remarks = serializer.validated_data['admin_remarks']
+        admin_remarks = serializer.validated_data.get('admin_remarks', '')
 
         try:
             coin_req = AgentCoinPurchaseService.reject_coin_request(

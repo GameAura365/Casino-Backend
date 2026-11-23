@@ -795,14 +795,31 @@ class AgentCoinRequestCreateSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Optional remarks for the administrator"
     )
+    note = serializers.CharField(
+        max_length=1000,
+        required=False,
+        allow_blank=True,
+        help_text="Alias for agent_notes from frontend"
+    )
+
+    def validate(self, attrs):
+        if not attrs.get('agent_notes') and attrs.get('note'):
+            attrs['agent_notes'] = attrs['note'].strip()
+        if not attrs.get('payment_reference') and attrs.get('agent_notes'):
+            attrs['payment_reference'] = attrs['agent_notes'][:100]
+        return attrs
 
 
 class AgentCoinRequestListSerializer(serializers.ModelSerializer):
     """
     Compact list view of agent coin purchase requests.
     """
+    agent_id = serializers.IntegerField(source='agent.id', read_only=True)
     agent_username = serializers.CharField(source='agent.username', read_only=True)
+    agent_name = serializers.CharField(source='agent.name', read_only=True)
     agent_code = serializers.CharField(source='agent.agent_profile.agent_code', read_only=True)
+    notes = serializers.CharField(source='agent_notes', read_only=True)
+    admin_remarks = serializers.CharField(read_only=True)
     processed_by_username = serializers.CharField(source='processed_by.username', read_only=True)
 
     class Meta:
@@ -810,12 +827,17 @@ class AgentCoinRequestListSerializer(serializers.ModelSerializer):
         fields = (
             'id',
             'request_id',
+            'agent_id',
             'agent_username',
+            'agent_name',
             'agent_code',
             'amount',
             'status',
             'payment_mode',
             'payment_reference',
+            'notes',
+            'agent_notes',
+            'admin_remarks',
             'processed_by_username',
             'processed_at',
             'created_at',
@@ -881,6 +903,30 @@ class AdminApproveCoinRequestSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Optional remarks/notes on approving this request"
     )
+    reason = serializers.CharField(
+        max_length=500,
+        required=False,
+        allow_blank=True,
+        help_text="Reason alias from frontend"
+    )
+    notes = serializers.CharField(
+        max_length=500,
+        required=False,
+        allow_blank=True,
+        help_text="Notes alias from frontend"
+    )
+    amount = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal('1.00'),
+        help_text="Optional adjusted coins amount sent by admin"
+    )
+
+    def validate(self, attrs):
+        if not attrs.get('admin_remarks'):
+            attrs['admin_remarks'] = (attrs.get('notes') or attrs.get('reason') or '').strip()
+        return attrs
 
 
 class AdminRejectCoinRequestSerializer(serializers.Serializer):
@@ -889,7 +935,27 @@ class AdminRejectCoinRequestSerializer(serializers.Serializer):
     """
     admin_remarks = serializers.CharField(
         max_length=500,
-        required=True,
-        min_length=3,
-        help_text="Mandatory reason for rejecting this coin purchase request"
+        required=False,
+        allow_blank=True,
+        help_text="Reason for rejecting this coin purchase request"
     )
+    reason = serializers.CharField(
+        max_length=500,
+        required=False,
+        allow_blank=True,
+        help_text="Reason alias from frontend"
+    )
+    notes = serializers.CharField(
+        max_length=500,
+        required=False,
+        allow_blank=True,
+        help_text="Notes alias from frontend"
+    )
+
+    def validate(self, attrs):
+        remarks = attrs.get('admin_remarks') or attrs.get('reason') or attrs.get('notes')
+        if not remarks or not str(remarks).strip():
+            attrs['admin_remarks'] = "Coin purchase request rejected by administrator."
+        else:
+            attrs['admin_remarks'] = str(remarks).strip()
+        return attrs

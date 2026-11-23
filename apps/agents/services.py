@@ -1045,9 +1045,10 @@ class AgentCoinPurchaseService:
     @transaction.atomic
     def approve_coin_request(
         cls,
-        request_id: int,
+        request_id,
         admin_user: User,
-        admin_remarks: str = ""
+        admin_remarks: str = "",
+        amount=None
     ) -> tuple[AgentCoinRequest, WalletTransaction]:
         """
         Business flow 5 & 6:
@@ -1062,11 +1063,18 @@ class AgentCoinPurchaseService:
 
         # Concurrency safety: acquire exclusive row-level lock on the request
         try:
-            coin_req = AgentCoinRequest.objects.select_for_update().select_related(
-                'agent', 'agent__agent_profile'
-            ).get(id=request_id)
+            req_str = str(request_id).strip()
+            clean_digits = req_str.replace("CR-", "").strip()
+            if clean_digits.isdigit():
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                    'agent', 'agent__agent_profile'
+                ).get(id=int(clean_digits))
+            else:
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                    'agent', 'agent__agent_profile'
+                ).get(request_id=req_str)
         except AgentCoinRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin request with ID '{request_id}' does not exist."})
 
         # State check: prevent duplicate approvals or approving non-pending requests
         if coin_req.status != AgentCoinRequest.Status.PENDING:
@@ -1076,28 +1084,35 @@ class AgentCoinPurchaseService:
                 "status": f"Request {coin_req.request_id} cannot be approved because it has already been processed with status '{coin_req.status}' by {processor} on {processed_time}."
             })
 
+        # Allow admin to adjust the credited coin amount if passed
+        approved_amount = Decimal(str(amount)) if amount and Decimal(str(amount)) > Decimal('0.00') else coin_req.amount
+        coin_req.amount = approved_amount
+
         # Update Request entity state
         coin_req.status = AgentCoinRequest.Status.APPROVED
         coin_req.processed_by = admin_user
         coin_req.processed_at = timezone.now()
         coin_req.admin_remarks = admin_remarks.strip()
-        coin_req.save(update_fields=['status', 'processed_by', 'processed_at', 'admin_remarks', 'updated_at'])
+        coin_req.save(update_fields=['amount', 'status', 'processed_by', 'processed_at', 'admin_remarks', 'updated_at'])
 
         # 6. Transfer coins into Agent's wallet with ledger entry
         wallet, tx = WalletService.credit_coins(
             user=coin_req.agent,
-            amount=coin_req.amount,
+            amount=approved_amount,
             category=WalletTransaction.Category.DEPOSIT,
             description=f"Approved Agent Coin Purchase ({coin_req.request_id})" + (f": {admin_remarks.strip()}" if admin_remarks else ""),
             reference_id=coin_req.request_id,
             performed_by=admin_user
         )
 
+        # Refresh agent wallet
+        wallet.refresh_from_db()
+
         # 8. Agent receives approval notification
         NotificationService.create_notification(
             user=coin_req.agent,
             title="Coin Purchase Request Approved",
-            message=f"Congratulations! Your purchase request {coin_req.request_id} for {coin_req.amount} coins has been approved. Coins are now available in your wallet.",
+            message=f"Congratulations! Your purchase request {coin_req.request_id} for {approved_amount} coins has been approved. Coins are now available in your wallet.",
             notification_type=Notification.NotificationType.TRANSACTION
         )
 
@@ -1107,7 +1122,7 @@ class AgentCoinPurchaseService:
     @transaction.atomic
     def reject_coin_request(
         cls,
-        request_id: int,
+        request_id,
         admin_user: User,
         admin_remarks: str = ""
     ) -> AgentCoinRequest:
@@ -1121,9 +1136,14 @@ class AgentCoinPurchaseService:
             raise PermissionDenied("Only administrators can reject coin purchase requests.")
 
         try:
-            coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').get(id=request_id)
+            req_str = str(request_id).strip()
+            clean_digits = req_str.replace("CR-", "").strip()
+            if clean_digits.isdigit():
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').get(id=int(clean_digits))
+            else:
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').get(request_id=req_str)
         except AgentCoinRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin request with ID '{request_id}' does not exist."})
 
         # State check: prevent re-processing
         if coin_req.status != AgentCoinRequest.Status.PENDING:
