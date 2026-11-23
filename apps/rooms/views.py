@@ -37,6 +37,7 @@ from .serializers import (
 from .services import (
     AdminGameRoomService,
     AdminMatchRoomService,
+    AdminBannerService,
     HeroBannerService,
     RoomService,
     UserGameRoomService,
@@ -935,6 +936,115 @@ class PublicHeroBannersView(APIView):
             },
             status_code=status.HTTP_200_OK
         )
+
+
+class AdminBannerListCreateView(APIView):
+    """
+    Admin endpoints for managing platform hero slider banners (CMS Banners).
+    GET /api/admin/banners/ -> list banner slots
+    POST /api/admin/banners/ -> add new banner slot
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        banners = AdminBannerService.list_banners()
+        return standard_response(
+            success=True,
+            message="Banners retrieved successfully.",
+            data=banners,
+            status_code=status.HTTP_200_OK
+        )
+
+    def post(self, request):
+        image_url = request.data.get('imageUrl') or request.data.get('image_url') or ""
+        title = request.data.get('title') or ""
+        link_url = request.data.get('linkUrl') or request.data.get('link_url') or "/casino"
+        tag = request.data.get('tag') or "OFFICIAL"
+
+        if not image_url:
+            return standard_response(
+                success=False,
+                message="Banner image URL or Base64 data is required.",
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        banners = AdminBannerService.add_banner(
+            image_url=image_url,
+            title=title,
+            link_url=link_url,
+            tag=tag
+        )
+        return standard_response(
+            success=True,
+            message="Banner added successfully.",
+            data=banners,
+            status_code=status.HTTP_201_CREATED
+        )
+
+
+class AdminBannerDetailView(APIView):
+    """
+    Admin endpoints for updating and removing banner slots.
+    PUT /api/admin/banners/<slot_id>/ -> update slot
+    POST /api/admin/banners/<slot_id>/ -> update slot alias
+    DELETE /api/admin/banners/<slot_id>/ -> remove slot
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def put(self, request, slot_id):
+        return self._handle_update(request, slot_id)
+
+    def post(self, request, slot_id):
+        return self._handle_update(request, slot_id)
+
+    def _handle_update(self, request, slot_id):
+        image_url = request.data.get('imageUrl') or request.data.get('image_url') or ""
+        title = request.data.get('title')
+        link_url = request.data.get('linkUrl') or request.data.get('link_url')
+
+        if not image_url:
+            return standard_response(
+                success=False,
+                message="Banner image URL is required.",
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            banners = AdminBannerService.update_banner(
+                slot_identifier=slot_id,
+                image_url=image_url,
+                title=title,
+                link_url=link_url
+            )
+            return standard_response(
+                success=True,
+                message="Banner slot updated successfully.",
+                data=banners,
+                status_code=status.HTTP_200_OK
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+    def delete(self, request, slot_id):
+        try:
+            banners = AdminBannerService.remove_banner(slot_id)
+            return standard_response(
+                success=True,
+                message="Banner slot removed successfully.",
+                data=banners,
+                status_code=status.HTTP_200_OK
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
 
 
 

@@ -7,6 +7,8 @@ from .views import (
     AdminGameRoomToggleStatusView,
     AdminMatchRoomActionView,
     AdminMatchRoomListCreateView,
+    AdminBannerListCreateView,
+    AdminBannerDetailView,
     PublicGameRoomDetailView,
     PublicGameRoomListView,
     PublicHeroBannersView,
@@ -73,6 +75,12 @@ urlpatterns = [
     # ========================================================================
     path('hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners'),
     path('hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias'),
+
+    # ========================================================================
+    # Admin CMS Banners Management Endpoints
+    # ========================================================================
+    path('admin/banners/', AdminBannerListCreateView.as_view(), name='admin-banners-list-create'),
+    path('admin/banners/<str:slot_id>/', AdminBannerDetailView.as_view(), name='admin-banners-detail'),
 
     # ========================================================================
     # Public Platform GameRoom Tables

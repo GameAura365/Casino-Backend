@@ -10,7 +10,7 @@ from django.db import models, transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from apps.games.models import Game
+from apps.games.models import Game, PlatformBanner
 from apps.notifications.models import Notification
 from apps.notifications.services import NotificationService
 from apps.wallets.models import WalletTransaction
@@ -1655,6 +1655,120 @@ class AdminMatchRoomService:
         return room
 
 
+def ensure_default_banners():
+    if not PlatformBanner.objects.filter(is_active=True).exists():
+        svg1 = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%230F172A"/><stop offset="100%" stop-color="%232563EB"/></linearGradient></defs><rect width="100%" height="100%" fill="url(%23bg)"/><text x="600" y="160" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="48" fill="%23FFFFFF" text-anchor="middle" letter-spacing="2">LIVE CASINO EXCHANGE</text><text x="600" y="220" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="22" fill="%23E2E8F0" text-anchor="middle">Real-Time Dealers &amp; Instant 24/7 Settlements</text><rect x="500" y="260" width="200" height="38" rx="19" fill="%23FFFFFF" fill-opacity="0.2"/><text x="600" y="285" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="14" fill="%23FFFFFF" text-anchor="middle" letter-spacing="1.5">OFFICIAL EXCLUSIVE</text></svg>'
+        svg2 = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%23064E3B"/><stop offset="100%" stop-color="%2310B981"/></linearGradient></defs><rect width="100%" height="100%" fill="url(%23bg)"/><text x="600" y="160" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="48" fill="%23FFFFFF" text-anchor="middle" letter-spacing="2">SPORTS BETTING 2026</text><text x="600" y="220" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="22" fill="%23E2E8F0" text-anchor="middle">Zero Commission on Cricket &amp; Premier Leagues</text><rect x="500" y="260" width="200" height="38" rx="19" fill="%23FFFFFF" fill-opacity="0.2"/><text x="600" y="285" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="14" fill="%23FFFFFF" text-anchor="middle" letter-spacing="1.5">TOP ODDS</text></svg>'
+        PlatformBanner.objects.create(
+            slot_number=1,
+            slot_title='Slot 1',
+            title='Live Casino Real Dealers',
+            subtitle='Real-Time Dealers & Instant 24/7 Settlements',
+            tag='OFFICIAL EXCLUSIVE',
+            image_url=svg1,
+            link_url='/casino',
+            is_active=True
+        )
+        PlatformBanner.objects.create(
+            slot_number=2,
+            slot_title='Slot 2',
+            title='Sports Betting 2026',
+            subtitle='Zero Commission on Cricket & Premier Leagues',
+            tag='TOP ODDS',
+            image_url=svg2,
+            link_url='/exchange_sports/cricket',
+            is_active=True
+        )
+
+
+class AdminBannerService:
+    """
+    Dedicated service for Admin Banner Management (CMS Banners).
+    """
+
+    @classmethod
+    def format_banner_slot(cls, banner: PlatformBanner) -> dict:
+        return {
+            "id": f"slot_{banner.id}",
+            "slotNumber": banner.slot_number,
+            "slotTitle": banner.slot_title or f"Slot {banner.slot_number}",
+            "section": banner.section,
+            "imageUrl": banner.image_url,
+            "title": banner.title or f"Banner {banner.slot_number}",
+            "linkUrl": banner.link_url or "/casino",
+        }
+
+    @classmethod
+    def list_banners(cls) -> list:
+        ensure_default_banners()
+        banners = PlatformBanner.objects.filter(is_active=True).order_by('slot_number', 'id')
+        return [cls.format_banner_slot(b) for b in banners]
+
+    @classmethod
+    def add_banner(cls, image_url: str, title: str = "", link_url: str = "/casino", tag: str = "OFFICIAL") -> list:
+        ensure_default_banners()
+        next_slot = PlatformBanner.objects.filter(is_active=True).count() + 1
+        PlatformBanner.objects.create(
+            slot_number=next_slot,
+            slot_title=f"Slot {next_slot}",
+            section='main_slider',
+            title=title or f"Banner {next_slot}",
+            subtitle="Special Promotion & Arena Duel",
+            tag=tag or "PROMO",
+            image_url=image_url,
+            link_url=link_url or "/casino",
+            is_active=True
+        )
+        return cls.list_banners()
+
+    @classmethod
+    def resolve_banner(cls, slot_identifier):
+        clean_id = str(slot_identifier).strip()
+        if clean_id.lower().startswith("slot_"):
+            clean_id = clean_id[5:]
+        if clean_id.isdigit():
+            b = PlatformBanner.objects.filter(id=int(clean_id)).first()
+            if b:
+                return b
+            b = PlatformBanner.objects.filter(slot_number=int(clean_id), is_active=True).first()
+            if b:
+                return b
+        b = PlatformBanner.objects.filter(is_active=True).first()
+        if b:
+            return b
+        raise ValidationError(f"Banner slot '{slot_identifier}' not found.")
+
+    @classmethod
+    def update_banner(cls, slot_identifier, image_url: str, title: str = None, link_url: str = None) -> list:
+        ensure_default_banners()
+        b = cls.resolve_banner(slot_identifier)
+        if image_url:
+            b.image_url = image_url
+        if title is not None:
+            b.title = title
+        if link_url is not None:
+            b.link_url = link_url
+        b.save()
+        return cls.list_banners()
+
+    @classmethod
+    def remove_banner(cls, slot_identifier) -> list:
+        ensure_default_banners()
+        b = cls.resolve_banner(slot_identifier)
+        b.is_active = False
+        b.save()
+
+        # Re-number remaining active slots
+        remaining = PlatformBanner.objects.filter(is_active=True).order_by('slot_number', 'id')
+        for idx, item in enumerate(remaining, start=1):
+            if item.slot_number != idx or item.slot_title != f"Slot {idx}":
+                item.slot_number = idx
+                item.slot_title = f"Slot {idx}"
+                item.save(update_fields=['slot_number', 'slot_title', 'updated_at'])
+
+        return cls.list_banners()
+
+
 class HeroBannerService:
     """
     Public service providing hero banners for the user portal hero section.
@@ -1663,9 +1777,27 @@ class HeroBannerService:
     @classmethod
     def get_hero_banners(cls) -> list:
         ensure_default_games()
-        rooms = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config').order_by('-created_at')[:8]
+        ensure_default_banners()
+
         banners = []
 
+        # 1. Active Platform Banners uploaded by Admin via CMS
+        platform_banners = PlatformBanner.objects.filter(is_active=True).order_by('slot_number', 'id')
+        for pb in platform_banners:
+            banners.append({
+                "id": f"banner-{pb.id}",
+                "image": pb.image_url,
+                "title": pb.title or pb.slot_title or "Special Promotion",
+                "subtitle": pb.subtitle or "Featured Arena Duel & Live Casino",
+                "link": pb.link_url or "/casino",
+                "category": "banner",
+                "tag": pb.tag or "PROMO",
+                "slotNumber": pb.slot_number,
+                "slotTitle": pb.slot_title or f"Slot {pb.slot_number}",
+            })
+
+        # 2. Active GameRooms created by Admin
+        rooms = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config').order_by('-created_at')[:8]
         for r in rooms:
             custom_rules = r.custom_rules or {}
             game_title = r.game.title if r.game else "Live Game"

@@ -56,6 +56,8 @@ from apps.rooms.views import (
     AdminMatchRoomListCreateView,
     AdminMatchRoomActionView,
     PublicHeroBannersView,
+    AdminBannerListCreateView,
+    AdminBannerDetailView,
 )
 
 
@@ -148,6 +150,13 @@ urlpatterns = [
     # Public User Hero Section Banners
     path('api/rooms/hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners-root'),
     path('api/rooms/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias-root'),
+    path('api/banners/hero/', PublicHeroBannersView.as_view(), name='banners-hero-alias-root'),
+
+    # Admin CMS Banners Management Endpoints
+    path('api/admin/banners/', AdminBannerListCreateView.as_view(), name='admin-banners-list-create-root'),
+    path('api/admin/banners/<str:slot_id>/', AdminBannerDetailView.as_view(), name='admin-banners-detail-root'),
+    path('api/banners/admin/', AdminBannerListCreateView.as_view(), name='banners-admin-list-create-alias'),
+    path('api/banners/admin/<str:slot_id>/', AdminBannerDetailView.as_view(), name='banners-admin-detail-alias'),
 
     # Agent Authentication & Self Operations API Endpoints (/api/agent/...)
     path('api/agent/login/', AgentAuthLoginView.as_view(), name='agent-login-root'),
