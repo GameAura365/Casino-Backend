@@ -118,7 +118,7 @@ ASGI_APPLICATION = 'core.asgi.application'
 # https://docs.djangoproject.com/en/5.1/ref/settings/#databases
 DB_ENGINE = os.getenv('DB_ENGINE', 'auto').lower()
 
-def _can_connect_mysql(host, port, user, password, db, timeout=1.5):
+def _can_connect_mysql(host, port, user, password, db, timeout=5.0):
     try:
         import pymysql
         conn = pymysql.connect(
@@ -172,7 +172,7 @@ else:
         print(f"[database] Connecting to {_mysql_host}:{_mysql_port} / {_mysql_name}...", flush=True)
 
     _mysql_ok, _mysql_err = _can_connect_mysql(
-        _mysql_host, _mysql_port, _mysql_user, _mysql_pass, _mysql_name, timeout=1.5
+        _mysql_host, _mysql_port, _mysql_user, _mysql_pass, _mysql_name, timeout=5.0
     )
 
     if _mysql_ok:

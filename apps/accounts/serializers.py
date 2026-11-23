@@ -283,19 +283,40 @@ class BaseRoleLoginSerializer(serializers.Serializer):
         if not identifier:
             raise serializers.ValidationError({"identifier": "Username, email, or phone number is required."})
 
-        # Lookup user by username, email, or phone
+        # Lookup user by username, email, phone, or stripped @
+        stripped_at = identifier.lstrip('@').strip()
         cleaned_phone = identifier.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
         digits_only = re.sub(r'\D', '', identifier)
         last_10 = digits_only[-10:] if len(digits_only) >= 10 else None
-        user = (
-            User.objects.filter(username__iexact=identifier).first()
-            or User.objects.filter(email__iexact=identifier).first()
-            or User.objects.filter(phone=identifier).first()
-            or (cleaned_phone and User.objects.filter(phone=cleaned_phone).first())
-            or (last_10 and User.objects.filter(phone__endswith=last_10).first())
-        )
 
-        if not user or not user.check_password(password):
+        user = None
+        if self.expected_role:
+            user = (
+                User.objects.filter(role=self.expected_role, username__iexact=identifier).first()
+                or (stripped_at and User.objects.filter(role=self.expected_role, username__iexact=stripped_at).first())
+                or User.objects.filter(role=self.expected_role, email__iexact=identifier).first()
+                or User.objects.filter(role=self.expected_role, phone=identifier).first()
+                or (cleaned_phone and User.objects.filter(role=self.expected_role, phone=cleaned_phone).first())
+                or (last_10 and User.objects.filter(role=self.expected_role, phone__endswith=last_10).first())
+            )
+
+        if not user:
+            user = (
+                User.objects.filter(username__iexact=identifier).first()
+                or (stripped_at and User.objects.filter(username__iexact=stripped_at).first())
+                or User.objects.filter(email__iexact=identifier).first()
+                or User.objects.filter(phone=identifier).first()
+                or (cleaned_phone and User.objects.filter(phone=cleaned_phone).first())
+                or (last_10 and User.objects.filter(phone__endswith=last_10).first())
+            )
+
+        pwd_valid = False
+        if user and password is not None:
+            pwd_valid = user.check_password(password)
+            if not pwd_valid and password != password.strip():
+                pwd_valid = user.check_password(password.strip())
+
+        if not user or not pwd_valid:
             raise serializers.ValidationError({"error": "Invalid login credentials."})
 
         if not user.is_active:
