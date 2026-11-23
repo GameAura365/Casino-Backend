@@ -184,6 +184,7 @@ else:
                 'PASSWORD': _mysql_pass,
                 'HOST': _mysql_host,
                 'PORT': _mysql_port,
+                'CONN_MAX_AGE': 300,
                 'OPTIONS': {
                     'charset': 'utf8mb4',
                     'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
