@@ -1181,15 +1181,43 @@ class AgentCoinPurchaseService:
         # Concurrency safety: acquire exclusive row-level lock on the request
         try:
             req_str = str(request_id).strip()
-            clean_digits = req_str.replace("CR-", "").strip()
-            if clean_digits.isdigit():
+            # 1. Exact match on request_id (e.g. "ACR-3A38D070ED")
+            coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                'agent', 'agent__agent_profile'
+            ).filter(request_id=req_str).first()
+
+            # 2. Case-insensitive match on request_id
+            if not coin_req:
                 coin_req = AgentCoinRequest.objects.select_for_update().select_related(
                     'agent', 'agent__agent_profile'
-                ).get(id=int(clean_digits))
-            else:
+                ).filter(request_id__iexact=req_str).first()
+
+            # 3. Numeric primary key match (e.g. "4" or 4)
+            if not coin_req and req_str.isdigit():
                 coin_req = AgentCoinRequest.objects.select_for_update().select_related(
                     'agent', 'agent__agent_profile'
-                ).get(request_id=req_str)
+                ).filter(id=int(req_str)).first()
+
+            # 4. Prefixed numeric ID match (e.g. "CR-4" or "ACR-4")
+            if not coin_req:
+                if req_str.startswith("CR-") and req_str[3:].isdigit():
+                    coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                        'agent', 'agent__agent_profile'
+                    ).filter(id=int(req_str[3:])).first()
+                elif req_str.startswith("ACR-") and req_str[4:].isdigit():
+                    coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                        'agent', 'agent__agent_profile'
+                    ).filter(id=int(req_str[4:])).first()
+
+            # 5. Recovery for legacy frontend stripped prefix (e.g. "A3A38D070ED" instead of "ACR-3A38D070ED")
+            if not coin_req and req_str.startswith("A") and not req_str.startswith("ACR-"):
+                candidate = f"ACR-{req_str[1:]}"
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related(
+                    'agent', 'agent__agent_profile'
+                ).filter(request_id__iexact=candidate).first()
+
+            if not coin_req:
+                raise AgentCoinRequest.DoesNotExist()
         except AgentCoinRequest.DoesNotExist:
             raise ValidationError({"error": f"Coin request with ID '{request_id}' does not exist."})
 
@@ -1254,11 +1282,31 @@ class AgentCoinPurchaseService:
 
         try:
             req_str = str(request_id).strip()
-            clean_digits = req_str.replace("CR-", "").strip()
-            if clean_digits.isdigit():
-                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').get(id=int(clean_digits))
-            else:
-                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').get(request_id=req_str)
+            # 1. Exact match on request_id
+            coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(request_id=req_str).first()
+
+            # 2. Case-insensitive match on request_id
+            if not coin_req:
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(request_id__iexact=req_str).first()
+
+            # 3. Numeric primary key match
+            if not coin_req and req_str.isdigit():
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(id=int(req_str)).first()
+
+            # 4. Prefixed numeric ID match
+            if not coin_req:
+                if req_str.startswith("CR-") and req_str[3:].isdigit():
+                    coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(id=int(req_str[3:])).first()
+                elif req_str.startswith("ACR-") and req_str[4:].isdigit():
+                    coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(id=int(req_str[4:])).first()
+
+            # 5. Recovery for legacy frontend stripped prefix
+            if not coin_req and req_str.startswith("A") and not req_str.startswith("ACR-"):
+                candidate = f"ACR-{req_str[1:]}"
+                coin_req = AgentCoinRequest.objects.select_for_update().select_related('agent').filter(request_id__iexact=candidate).first()
+
+            if not coin_req:
+                raise AgentCoinRequest.DoesNotExist()
         except AgentCoinRequest.DoesNotExist:
             raise ValidationError({"error": f"Coin request with ID '{request_id}' does not exist."})
 

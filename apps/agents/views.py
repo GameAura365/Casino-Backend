@@ -1227,11 +1227,19 @@ class AdminApproveCoinRequestView(APIView):
                 },
                 status_code=status.HTTP_200_OK
             )
-        except DjangoValidationError as e:
+        except (DjangoValidationError, ValidationError) as e:
+            err_dict = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else ({"error": str(e)} if not isinstance(e, dict) else e))
             return standard_response(
                 success=False,
                 message="Approval failed.",
-                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                errors=err_dict,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="Approval failed.",
+                errors={"error": str(e)},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -1270,10 +1278,18 @@ class AdminRejectCoinRequestView(APIView):
                 data=AgentCoinRequestDetailSerializer(coin_req).data,
                 status_code=status.HTTP_200_OK
             )
-        except DjangoValidationError as e:
+        except (DjangoValidationError, ValidationError) as e:
+            err_dict = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else ({"error": str(e)} if not isinstance(e, dict) else e))
             return standard_response(
                 success=False,
                 message="Rejection failed.",
-                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                errors=err_dict,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="Rejection failed.",
+                errors={"error": str(e)},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
