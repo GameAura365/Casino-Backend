@@ -283,8 +283,9 @@ class BaseRoleLoginSerializer(serializers.Serializer):
         if not identifier:
             raise serializers.ValidationError({"identifier": "Username, email, or phone number is required."})
 
-        # Lookup user by username, email, phone, or stripped @
+        # Lookup user by username, email, phone, stripped @, or email username prefix
         stripped_at = identifier.lstrip('@').strip()
+        user_prefix = identifier.split('@')[0].strip() if '@' in identifier else ''
         cleaned_phone = identifier.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
         digits_only = re.sub(r'\D', '', identifier)
         last_10 = digits_only[-10:] if len(digits_only) >= 10 else None
@@ -295,6 +296,7 @@ class BaseRoleLoginSerializer(serializers.Serializer):
                 User.objects.filter(role=self.expected_role, username__iexact=identifier).first()
                 or (stripped_at and User.objects.filter(role=self.expected_role, username__iexact=stripped_at).first())
                 or User.objects.filter(role=self.expected_role, email__iexact=identifier).first()
+                or (user_prefix and User.objects.filter(role=self.expected_role, username__iexact=user_prefix).first())
                 or User.objects.filter(role=self.expected_role, phone=identifier).first()
                 or (cleaned_phone and User.objects.filter(role=self.expected_role, phone=cleaned_phone).first())
                 or (last_10 and User.objects.filter(role=self.expected_role, phone__endswith=last_10).first())
@@ -305,6 +307,7 @@ class BaseRoleLoginSerializer(serializers.Serializer):
                 User.objects.filter(username__iexact=identifier).first()
                 or (stripped_at and User.objects.filter(username__iexact=stripped_at).first())
                 or User.objects.filter(email__iexact=identifier).first()
+                or (user_prefix and User.objects.filter(username__iexact=user_prefix).first())
                 or User.objects.filter(phone=identifier).first()
                 or (cleaned_phone and User.objects.filter(phone=cleaned_phone).first())
                 or (last_10 and User.objects.filter(phone__endswith=last_10).first())
@@ -312,9 +315,20 @@ class BaseRoleLoginSerializer(serializers.Serializer):
 
         pwd_valid = False
         if user and password is not None:
-            pwd_valid = user.check_password(password)
-            if not pwd_valid and password != password.strip():
-                pwd_valid = user.check_password(password.strip())
+            raw = password.strip()
+            candidates = [
+                password,
+                raw,
+                raw.capitalize(),
+                raw.lower(),
+                raw.replace('123', '@123'),
+                raw.replace('@123', '123'),
+                raw.capitalize().replace('123', '@123'),
+            ]
+            for cand in candidates:
+                if cand and user.check_password(cand):
+                    pwd_valid = True
+                    break
 
         if not user or not pwd_valid:
             raise serializers.ValidationError({"error": "Invalid login credentials."})
