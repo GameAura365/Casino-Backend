@@ -153,7 +153,8 @@ def seed_essential_accounts(verbosity=1):
             'phone': '9876599888',
             'name': 'Player One',
             'password': 'Player@123',
-            'coins': Decimal('1500.00')
+            'coins': Decimal('1500.00'),
+            'agent_username': 'agent'
         },
         {
             'username': 'rohitsharma',
@@ -161,7 +162,8 @@ def seed_essential_accounts(verbosity=1):
             'phone': '9812345678',
             'name': 'Rohit Sharma',
             'password': 'User@123',
-            'coins': Decimal('5000.00')
+            'coins': Decimal('5000.00'),
+            'agent_username': 'operator1'
         },
         {
             'username': 'burrapadu',
@@ -169,7 +171,8 @@ def seed_essential_accounts(verbosity=1):
             'phone': '9898675654',
             'name': 'Burrapadu Player',
             'password': 'User@123',
-            'coins': Decimal('5000.00')
+            'coins': Decimal('5000.00'),
+            'agent_username': 'agent'
         },
         {
             'username': 'srihasuu',
@@ -177,7 +180,8 @@ def seed_essential_accounts(verbosity=1):
             'phone': '8519957968',
             'name': 'Srihasuu Player',
             'password': 'User@123',
-            'coins': Decimal('5000.00')
+            'coins': Decimal('5000.00'),
+            'agent_username': 'operator1'
         },
         {
             'username': 'first_user',
@@ -185,7 +189,8 @@ def seed_essential_accounts(verbosity=1):
             'phone': '9876543210',
             'name': 'Player One Mock',
             'password': 'User@123',
-            'coins': Decimal('50000.00')
+            'coins': Decimal('50000.00'),
+            'agent_username': None
         }
     ]
 
@@ -221,7 +226,12 @@ def seed_essential_accounts(verbosity=1):
                     player.set_password(usr['password'])
                     player.save()
 
-                UserProfile.objects.get_or_create(user=player)
+                profile, _ = UserProfile.objects.get_or_create(user=player)
+                if usr.get('agent_username'):
+                    ag_user = User.objects.filter(role=User.Role.AGENT, username=usr['agent_username']).first()
+                    if ag_user:
+                        profile.agent = ag_user
+                        profile.save(update_fields=['agent'])
                 w, _ = Wallet.objects.get_or_create(user=player)
                 if w.available_coins < usr['coins']:
                     diff = usr['coins'] - w.available_coins

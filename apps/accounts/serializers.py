@@ -723,6 +723,10 @@ class AdminUserListSerializer(serializers.ModelSerializer):
     totalWithdrawals = serializers.SerializerMethodField()
     notes = serializers.SerializerMethodField()
     agentName = serializers.SerializerMethodField()
+    createdByAgentId = serializers.SerializerMethodField()
+    created_by_agent_id = serializers.SerializerMethodField()
+    agentId = serializers.SerializerMethodField()
+    agentCode = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -742,6 +746,10 @@ class AdminUserListSerializer(serializers.ModelSerializer):
             'totalWithdrawals',
             'notes',
             'agentName',
+            'createdByAgentId',
+            'created_by_agent_id',
+            'agentId',
+            'agentCode',
             'is_active',
         ]
 
@@ -783,6 +791,24 @@ class AdminUserListSerializer(serializers.ModelSerializer):
         if hasattr(obj, 'user_profile') and obj.user_profile.agent:
             return obj.user_profile.agent.name or obj.user_profile.agent.username
         return ''
+
+    def get_createdByAgentId(self, obj):
+        if hasattr(obj, 'user_profile') and obj.user_profile.agent:
+            return str(obj.user_profile.agent.id)
+        return None
+
+    def get_created_by_agent_id(self, obj):
+        return self.get_createdByAgentId(obj)
+
+    def get_agentId(self, obj):
+        return self.get_createdByAgentId(obj)
+
+    def get_agentCode(self, obj):
+        if hasattr(obj, 'user_profile') and obj.user_profile.agent:
+            agent = obj.user_profile.agent
+            if hasattr(agent, 'agent_profile') and agent.agent_profile.agent_code:
+                return agent.agent_profile.agent_code
+        return None
 
 
 class AdminUserCreateSerializer(serializers.Serializer):

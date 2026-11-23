@@ -12,6 +12,7 @@ from .views import (
     AdminAgentDetailUpdateView,
     AdminAgentToggleStatusView,
     AdminAgentDirectResetPasswordView,
+    AdminAgentDownlineUsersListView,
     AdminAgentPasswordRequestListView,
     AdminAgentPasswordRequestDetailView,
     AdminAgentPasswordRequestApproveView,
@@ -55,6 +56,8 @@ urlpatterns = [
     path('admin/<int:agent_id>/status/', AdminAgentToggleStatusView.as_view(), name='admin-agent-status'),
     path('admin/<int:agent_id>/toggle-status/', AdminAgentToggleStatusView.as_view(), name='admin-agent-toggle-status'),
     path('admin/<int:agent_id>/reset-password/', AdminAgentDirectResetPasswordView.as_view(), name='admin-agent-reset-password'),
+    path('admin/<int:agent_id>/users/', AdminAgentDownlineUsersListView.as_view(), name='admin-agent-users-list'),
+    path('admin/<int:agent_id>/downline/', AdminAgentDownlineUsersListView.as_view(), name='admin-agent-downline-list'),
 
     # Admin Agent Password Reset Requests
     path('admin/password-requests/', AdminAgentPasswordRequestListView.as_view(), name='admin-agent-password-requests-list'),

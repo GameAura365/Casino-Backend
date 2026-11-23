@@ -286,6 +286,77 @@ class AdminAgentDirectResetPasswordView(APIView):
             )
 
 
+class AdminAgentDownlineUsersListView(APIView):
+    """
+    Admin functionality: View all players/users onboarded by a specific agent.
+    API: GET /api/admin/agents/{agent_id}/users/
+         GET /api/admin/agents/{agent_id}/downline/
+    Returns list of users onboarded by this agent with wallet balance and profile details.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, agent_id):
+        # Support agent lookup by ID, username, or agent code
+        agent_user = None
+        clean_id_str = str(agent_id).strip()
+        if clean_id_str.isdigit():
+            agent_user = User.objects.filter(role=User.Role.AGENT, id=int(clean_id_str)).first()
+        if not agent_user:
+            agent_user = User.objects.filter(role=User.Role.AGENT, username__iexact=clean_id_str).first()
+        if not agent_user:
+            agent_user = User.objects.filter(role=User.Role.AGENT, agent_profile__agent_code__iexact=clean_id_str).first()
+
+        if not agent_user:
+            return standard_response(
+                success=False,
+                message=f"Agent with identifier '{agent_id}' not found.",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
+
+        users = User.objects.filter(
+            role=User.Role.USER,
+            user_profile__agent=agent_user
+        ).select_related('user_profile', 'wallet').order_by('-created_at')
+
+        results = []
+        for u in users:
+            available_coins = float(u.wallet.available_coins) if hasattr(u, 'wallet') else 0.0
+            locked_coins = float(u.wallet.locked_coins) if hasattr(u, 'wallet') else 0.0
+            results.append({
+                "id": str(u.id),
+                "username": u.username,
+                "fullName": u.name or u.username,
+                "name": u.name or u.username,
+                "phone": u.phone,
+                "mobile": u.phone,
+                "email": u.email,
+                "balance": available_coins,
+                "coins": available_coins,
+                "exposure": locked_coins,
+                "status": "active" if u.is_active else "blocked",
+                "is_active": u.is_active,
+                "kycStatus": u.user_profile.kyc_status.lower() if hasattr(u, 'user_profile') and u.user_profile.kyc_status else "verified",
+                "registeredAt": u.created_at.strftime('%Y-%m-%d') if u.created_at else "",
+                "createdAt": u.created_at.isoformat() if u.created_at else "",
+                "createdByAgentId": str(agent_user.id),
+                "agentName": agent_user.name or agent_user.username
+            })
+
+        return standard_response(
+            success=True,
+            message=f"Retrieved {len(results)} users for agent '{agent_user.name or agent_user.username}'.",
+            data={
+                "agent_id": str(agent_user.id),
+                "agent_name": agent_user.name or agent_user.username,
+                "agent_code": getattr(agent_user.agent_profile, 'agent_code', '') if hasattr(agent_user, 'agent_profile') else '',
+                "count": len(results),
+                "users": results,
+                "results": results
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+
 # ============================================================================
 # 1.1 Admin Management of Agent Password Reset Requests
 # ============================================================================

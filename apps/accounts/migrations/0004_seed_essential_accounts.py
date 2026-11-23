@@ -22,3 +22,4 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RunPython(seed_accounts_forward, seed_accounts_reverse),
     ]
+

@@ -31,6 +31,7 @@ from apps.agents.views import (
     AdminAgentDetailUpdateView,
     AdminAgentToggleStatusView,
     AdminAgentDirectResetPasswordView,
+    AdminAgentDownlineUsersListView,
     AdminAgentPasswordRequestListView,
     AdminAgentPasswordRequestDetailView,
     AdminAgentPasswordRequestApproveView,
@@ -129,6 +130,9 @@ urlpatterns = [
     path('api/admin/agents/<int:agent_id>/status/', AdminAgentToggleStatusView.as_view(), name='admin-agents-status-root'),
     path('api/admin/agents/<int:agent_id>/toggle-status/', AdminAgentToggleStatusView.as_view(), name='admin-agents-toggle-status-root'),
     path('api/admin/agents/<int:agent_id>/reset-password/', AdminAgentDirectResetPasswordView.as_view(), name='admin-agents-reset-password-root'),
+    path('api/admin/agents/<int:agent_id>/users/', AdminAgentDownlineUsersListView.as_view(), name='admin-agents-users-list-root'),
+    path('api/admin/agents/<str:agent_id>/users/', AdminAgentDownlineUsersListView.as_view(), name='admin-agents-users-list-str-root'),
+    path('api/admin/agents/<int:agent_id>/downline/', AdminAgentDownlineUsersListView.as_view(), name='admin-agents-downline-users-root'),
 
     # Admin Agent Password Reset Requests API Endpoints
     path('api/admin/agent-password-requests/', AdminAgentPasswordRequestListView.as_view(), name='admin-agent-password-requests-list-root'),

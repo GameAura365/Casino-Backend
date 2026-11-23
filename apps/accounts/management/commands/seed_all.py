@@ -9,3 +9,4 @@ class Command(BaseCommand):
         self.stdout.write(self.style.NOTICE("Seeding essential platform accounts..."))
         seed_essential_accounts(verbosity=1)
         self.stdout.write(self.style.SUCCESS("All platform accounts seeded successfully!"))
+
