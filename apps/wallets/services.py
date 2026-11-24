@@ -809,9 +809,8 @@ class UserCoinSellingService:
             else:
                 agent = assigned_agent
 
-        # 3. Backend reserves requested coins in user wallet (lock_coins)
-        # Prevents spending reserved coins!
-        user_wallet = WalletService.get_or_create_wallet(user, lock=True)
+        # 3. Verify user has sufficient available coins for the sell request
+        user_wallet = WalletService.get_or_create_wallet(user, lock=False)
         if user_wallet.available_coins < amount:
             raise InsufficientBalanceException({
                 "error": f"Insufficient available coins. You have {user_wallet.available_coins} available, but requested {amount}.",
@@ -819,18 +818,9 @@ class UserCoinSellingService:
                 "required": str(amount)
             })
 
-        # Lock the coins atomically (moves from available_coins to locked_coins)
-        _, lock_tx = WalletService.lock_coins(
-            user=user,
-            amount=amount,
-            category=WalletTransaction.Category.WITHDRAWAL,
-            description=f"Reserved {amount} coins for Coin Selling Request",
-            performed_by=user
-        )
-
         payout_mode = data.get('payout_mode', CoinSellingRequest.PayoutMode.UPI)
 
-        # Create request entity
+        # Create request entity with status PENDING (Coins remain in user wallet until agent approves!)
         selling_req = CoinSellingRequest.objects.create(
             user=user,
             agent=agent,
@@ -845,10 +835,6 @@ class UserCoinSellingService:
             user_notes=data.get('user_notes', '')
         )
 
-        # Backfill reference_id on the lock transaction
-        lock_tx.reference_id = selling_req.request_id
-        lock_tx.save(update_fields=['reference_id'])
-
         # 4. Agent receives notification
         agent_code = getattr(getattr(agent, 'agent_profile', None), 'agent_code', '')
         NotificationService.create_notification(
@@ -862,7 +848,7 @@ class UserCoinSellingService:
         NotificationService.create_notification(
             user=user,
             title="Coin Selling Request Submitted",
-            message=f"Your request {selling_req.request_id} to sell {amount} coins was submitted to Agent '{agent.username}' ({agent_code}). {amount} coins have been reserved in your wallet.",
+            message=f"Your request {selling_req.request_id} to sell {amount} coins was submitted to Agent '{agent.username}' ({agent_code}). Coins will be deducted upon agent payout approval.",
             notification_type=Notification.NotificationType.TRANSACTION
         )
 
@@ -918,15 +904,38 @@ class UserCoinSellingService:
                 "status": f"Request {selling_req.request_id} cannot be approved because it has already been processed with status '{selling_req.status}'."
             })
 
-        # 7. On approval, reserved coins are transferred to the agent wallet
-        sender_w, receiver_w, s_tx, r_tx = WalletService.transfer_locked_coins(
-            sender=selling_req.user,
-            receiver=selling_req.agent,
-            amount=selling_req.amount,
-            description=f"Coin Selling Settlement ({selling_req.request_id})" + (f": {agent_remarks.strip()}" if agent_remarks else ""),
+        # 7. On approval, deduct coins from user wallet and transfer to agent wallet
+        user_wallet = WalletService.get_or_create_wallet(selling_req.user, lock=True)
+        had_locked = WalletTransaction.objects.filter(
             reference_id=selling_req.request_id,
-            performed_by=agent_user
-        )
+            category=WalletTransaction.Category.WITHDRAWAL,
+            transaction_type=WalletTransaction.TransactionType.LOCK
+        ).exists()
+
+        if had_locked and user_wallet.locked_coins >= selling_req.amount:
+            sender_w, receiver_w, s_tx, r_tx = WalletService.transfer_locked_coins(
+                sender=selling_req.user,
+                receiver=selling_req.agent,
+                amount=selling_req.amount,
+                description=f"Coin Selling Settlement ({selling_req.request_id})" + (f": {agent_remarks.strip()}" if agent_remarks else ""),
+                reference_id=selling_req.request_id,
+                performed_by=agent_user
+            )
+        elif user_wallet.available_coins >= selling_req.amount:
+            sender_w, receiver_w, s_tx, r_tx = WalletService.transfer_coins(
+                sender=selling_req.user,
+                receiver=selling_req.agent,
+                amount=selling_req.amount,
+                description=f"Coin Selling Settlement ({selling_req.request_id})" + (f": {agent_remarks.strip()}" if agent_remarks else ""),
+                reference_id=selling_req.request_id,
+                performed_by=agent_user
+            )
+        else:
+            raise InsufficientBalanceException({
+                "error": f"Player '{selling_req.user.username}' has insufficient available coins ({user_wallet.available_coins}) to fulfill this {selling_req.amount} coin sale.",
+                "available": str(user_wallet.available_coins),
+                "required": str(selling_req.amount)
+            })
 
         now = timezone.now()
         selling_req.approved_at = now
@@ -1062,15 +1071,17 @@ class UserCoinSellingService:
 
         remarks = agent_remarks.strip() or "Request rejected by agent."
 
-        # 10. Release reserved coins back to user available balance
-        WalletService.unlock_coins(
-            user=selling_req.user,
-            amount=selling_req.amount,
-            category=WalletTransaction.Category.REFUND,
-            description=f"Coin Selling Request {selling_req.request_id} rejected: {remarks}",
-            reference_id=selling_req.request_id,
-            performed_by=agent_user
-        )
+        # 10. Release reserved coins back to user available balance if locked
+        user_wallet = WalletService.get_or_create_wallet(selling_req.user, lock=True)
+        if user_wallet.locked_coins >= selling_req.amount:
+            WalletService.unlock_coins(
+                user=selling_req.user,
+                amount=selling_req.amount,
+                category=WalletTransaction.Category.REFUND,
+                description=f"Coin Selling Request {selling_req.request_id} rejected: {remarks}",
+                reference_id=selling_req.request_id,
+                performed_by=agent_user
+            )
 
         selling_req.status = CoinSellingRequest.Status.REJECTED
         selling_req.agent_remarks = remarks
