@@ -508,8 +508,14 @@ class UserCoinPurchaseService:
             agent = assigned_agent
         else:
             if not target_agent_id:
-                raise ValidationError({"agent_id": "You must select an agent for your coin purchase request."})
-            agent = get_object_or_404(User, id=target_agent_id, role=User.Role.AGENT)
+                # Fallback to default active agent so player is not blocked
+                default_agent = User.objects.filter(role=User.Role.AGENT, is_active=True).first()
+                if default_agent:
+                    agent = default_agent
+                else:
+                    raise ValidationError({"agent_id": "You must select an agent for your coin purchase request."})
+            else:
+                agent = get_object_or_404(User, id=target_agent_id, role=User.Role.AGENT)
             if user_profile:
                 user_profile.agent = agent
                 user_profile.save(update_fields=['agent'])
@@ -775,10 +781,21 @@ class UserCoinSellingService:
                 })
         else:
             if not assigned_agent:
-                raise ValidationError({
-                    "agent_id": "You must select an agent for your coin selling request, or contact support to assign an agent."
-                })
-            agent = assigned_agent
+                # Fallback to default active agent so player is not blocked
+                default_agent = User.objects.filter(role=User.Role.AGENT, is_active=True).first()
+                if default_agent:
+                    agent = default_agent
+                    if user_profile:
+                        user_profile.agent = agent
+                        user_profile.save(update_fields=['agent'])
+                    else:
+                        UserProfile.objects.create(user=user, agent=agent)
+                else:
+                    raise ValidationError({
+                        "agent_id": "You must select an agent for your coin selling request, or contact support to assign an agent."
+                    })
+            else:
+                agent = assigned_agent
 
         # 3. Backend reserves requested coins in user wallet (lock_coins)
         # Prevents spending reserved coins!
