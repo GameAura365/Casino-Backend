@@ -187,6 +187,9 @@ class AdminAgentListSerializer(serializers.ModelSerializer):
     must_change_password = serializers.BooleanField(read_only=True)
     mobile = serializers.CharField(source='phone', read_only=True)
     coins = serializers.SerializerMethodField()
+    suspended_coins = serializers.DecimalField(
+        source='agent_profile.suspended_coins', max_digits=15, decimal_places=2, read_only=True, default=Decimal('0.00')
+    )
 
     class Meta:
         model = User
@@ -198,6 +201,7 @@ class AdminAgentListSerializer(serializers.ModelSerializer):
             'phone',
             'mobile',
             'coins',
+            'suspended_coins',
             'agent_code',
             'commission_percentage',
             'total_commission_earned',
@@ -274,15 +278,15 @@ class AdminAgentDetailSerializer(serializers.ModelSerializer):
         return None
 
     def get_wallet_balance(self, obj):
-        if hasattr(obj, 'wallet'):
-            w = obj.wallet
-            return {
-                'total_coins': str(w.total_balance),
-                'available_coins': str(w.available_coins),
-                'locked_coins': str(w.locked_coins),
-                'is_locked': w.is_locked,
-            }
-        return None
+        from apps.wallets.services import WalletService
+        wallet = WalletService.get_or_create_wallet(obj)
+        wallet.refresh_from_db()
+        return {
+            'total_coins': str(wallet.total_balance),
+            'available_coins': str(wallet.available_coins),
+            'locked_coins': str(wallet.locked_coins),
+            'is_locked': wallet.is_locked,
+        }
 
     def get_recent_downline_users(self, obj):
         users = obj.registered_users.select_related('user').order_by('-created_at')[:10]
@@ -530,15 +534,15 @@ class AgentSelfProfileSerializer(serializers.ModelSerializer):
         )
 
     def get_wallet_balance(self, obj):
-        if hasattr(obj, 'wallet'):
-            w = obj.wallet
-            return {
-                'total_coins': str(w.total_balance),
-                'available_coins': str(w.available_coins),
-                'locked_coins': str(w.locked_coins),
-                'is_locked': w.is_locked,
-            }
-        return None
+        from apps.wallets.services import WalletService
+        wallet = WalletService.get_or_create_wallet(obj)
+        wallet.refresh_from_db()
+        return {
+            'total_coins': str(wallet.total_balance),
+            'available_coins': str(wallet.available_coins),
+            'locked_coins': str(wallet.locked_coins),
+            'is_locked': wallet.is_locked,
+        }
 
 
 class AgentCreateUserSerializer(serializers.Serializer):
@@ -749,15 +753,15 @@ class AgentDownlineUserDetailSerializer(serializers.ModelSerializer):
         )
 
     def get_wallet_balance(self, obj):
-        if hasattr(obj, 'wallet'):
-            w = obj.wallet
-            return {
-                'total_coins': str(w.total_balance),
-                'available_coins': str(w.available_coins),
-                'locked_coins': str(w.locked_coins),
-                'is_locked': w.is_locked,
-            }
-        return None
+        from apps.wallets.services import WalletService
+        wallet = WalletService.get_or_create_wallet(obj)
+        wallet.refresh_from_db()
+        return {
+            'total_coins': str(wallet.total_balance),
+            'available_coins': str(wallet.available_coins),
+            'locked_coins': str(wallet.locked_coins),
+            'is_locked': wallet.is_locked,
+        }
 
     def get_profile(self, obj):
         if hasattr(obj, 'user_profile'):

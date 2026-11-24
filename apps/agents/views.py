@@ -227,15 +227,18 @@ class AdminAgentToggleStatusView(APIView):
         status_val = serializer.validated_data.get('status')
         updated_agent = AgentService.toggle_agent_status(agent_user, is_active=is_active_param, status_val=status_val)
 
-        status_str = getattr(updated_agent.agent_profile, 'status', 'ACTIVE' if updated_agent.is_active else 'INACTIVE')
+        wallet = WalletService.get_or_create_wallet(updated_agent)
+        status_str = getattr(updated_agent.agent_profile, 'status', 'ACTIVE' if updated_agent.agent_profile.is_active else 'INACTIVE')
         return standard_response(
             success=True,
             message=f"Agent '{updated_agent.username}' status updated to {status_str}.",
             data={
                 "id": updated_agent.id,
                 "username": updated_agent.username,
-                "is_active": updated_agent.is_active,
+                "is_active": updated_agent.agent_profile.is_active,
                 "status": status_str,
+                "coins": float(wallet.available_coins),
+                "suspended_coins": float(getattr(updated_agent.agent_profile, 'suspended_coins', 0)),
             },
             status_code=status.HTTP_200_OK
         )
@@ -791,6 +794,7 @@ class AgentSelfProfileView(APIView):
     permission_classes = [IsAgentRole]
 
     def get(self, request):
+        request.user.refresh_from_db()
         serializer = AgentSelfProfileSerializer(request.user)
         return standard_response(
             success=True,

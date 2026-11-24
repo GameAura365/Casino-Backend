@@ -65,6 +65,13 @@ class AgentProfile(models.Model):
         default=Decimal('0.00'),
         verbose_name="Total Commission Earned"
     )
+    suspended_coins = models.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        verbose_name="Suspended Coins",
+        help_text="Coins preserved while agent is deactivated by admin; restored upon reactivation"
+    )
     is_active = models.BooleanField(
         default=True,
         verbose_name="Agent Active Status",

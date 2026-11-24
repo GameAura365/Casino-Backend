@@ -231,23 +231,33 @@ class AgentService:
             else:
                 agent_profile.parent_agent = None
 
-        if 'status' in data:
-            status_val = str(data['status']).upper()
-            if status_val in [AgentProfile.Status.ACTIVE, AgentProfile.Status.INACTIVE, AgentProfile.Status.SUSPENDED]:
-                agent_profile.status = status_val
-                is_act = (status_val == AgentProfile.Status.ACTIVE)
-                agent_user.is_active = is_act
+        if 'status' in data or 'is_active' in data:
+            wallet = WalletService.get_or_create_wallet(agent_user)
+            if 'status' in data:
+                status_val = str(data['status']).upper()
+                if status_val in [AgentProfile.Status.ACTIVE, AgentProfile.Status.INACTIVE, AgentProfile.Status.SUSPENDED]:
+                    agent_profile.status = status_val
+                    is_act = (status_val == AgentProfile.Status.ACTIVE)
+                    agent_profile.is_active = is_act
+            if 'is_active' in data:
+                is_act = bool(data['is_active'])
                 agent_profile.is_active = is_act
-                if not is_act:
-                    cls.revoke_agent_sessions_and_tokens(agent_user)
+                agent_profile.status = AgentProfile.Status.ACTIVE if is_act else AgentProfile.Status.INACTIVE
 
-        if 'is_active' in data:
-            is_active = bool(data['is_active'])
-            agent_user.is_active = is_active
-            agent_profile.is_active = is_active
-            agent_profile.status = AgentProfile.Status.ACTIVE if is_active else AgentProfile.Status.INACTIVE
-            if not is_active:
-                cls.revoke_agent_sessions_and_tokens(agent_user)
+            if not agent_profile.is_active:
+                if wallet.available_coins > Decimal('0.00'):
+                    agent_profile.suspended_coins = wallet.available_coins
+                    wallet.available_coins = Decimal('0.00')
+                    wallet.is_locked = True
+                    wallet.save(update_fields=['available_coins', 'is_locked', 'updated_at'])
+                agent_user.is_active = True
+            else:
+                if hasattr(agent_profile, 'suspended_coins') and agent_profile.suspended_coins > Decimal('0.00'):
+                    wallet.available_coins = agent_profile.suspended_coins
+                    agent_profile.suspended_coins = Decimal('0.00')
+                wallet.is_locked = False
+                wallet.save(update_fields=['available_coins', 'is_locked', 'updated_at'])
+                agent_user.is_active = True
 
         if 'password' in data and data['password']:
             pwd = str(data['password']).strip()
@@ -288,32 +298,49 @@ class AgentService:
     @classmethod
     @transaction.atomic
     def toggle_agent_status(cls, agent_user: User, is_active: bool = None, status_val: str = None) -> User:
-        """Admin functionality: Activate or deactivate an agent account."""
+        """Admin functionality: Activate or deactivate an agent account with coin suspension/restoration."""
         if agent_user.role != User.Role.AGENT:
             raise ValidationError({"error": "Target user is not an Agent."})
 
         agent_profile, _ = AgentProfile.objects.get_or_create(user=agent_user)
+        wallet = WalletService.get_or_create_wallet(agent_user)
 
         if is_active is not None:
             new_active = bool(is_active)
         elif status_val:
             new_active = (status_val.upper() == AgentProfile.Status.ACTIVE)
         else:
-            new_active = not agent_user.is_active
+            new_active = not agent_profile.is_active
 
-        agent_user.is_active = new_active
         agent_profile.is_active = new_active
-
         if status_val and status_val.upper() in [AgentProfile.Status.ACTIVE, AgentProfile.Status.INACTIVE, AgentProfile.Status.SUSPENDED]:
             agent_profile.status = status_val.upper()
         else:
             agent_profile.status = AgentProfile.Status.ACTIVE if new_active else AgentProfile.Status.INACTIVE
 
-        agent_user.save(update_fields=['is_active', 'updated_at'])
-        agent_profile.save(update_fields=['is_active', 'status', 'updated_at'])
-
         if not new_active:
-            cls.revoke_agent_sessions_and_tokens(agent_user)
+            # TOGGLE OFF: Agent deactivated by Admin
+            # 1. Preserve current coin balance in suspended_coins
+            if wallet.available_coins > Decimal('0.00'):
+                agent_profile.suspended_coins = wallet.available_coins
+                wallet.available_coins = Decimal('0.00')
+                wallet.is_locked = True
+                wallet.save(update_fields=['available_coins', 'is_locked', 'updated_at'])
+            # Keep user.is_active = True so SimpleJWT does not throw 401 on existing sessions,
+            # allowing the agent portal to show 0 coins.
+            agent_user.is_active = True
+        else:
+            # TOGGLE ON: Agent reactivated by Admin
+            # 2. Restore previous coins from suspended_coins back to available_coins
+            if hasattr(agent_profile, 'suspended_coins') and agent_profile.suspended_coins > Decimal('0.00'):
+                wallet.available_coins = agent_profile.suspended_coins
+                agent_profile.suspended_coins = Decimal('0.00')
+            wallet.is_locked = False
+            wallet.save(update_fields=['available_coins', 'is_locked', 'updated_at'])
+            agent_user.is_active = True
+
+        agent_user.save(update_fields=['is_active', 'updated_at'])
+        agent_profile.save(update_fields=['is_active', 'status', 'suspended_coins', 'updated_at'])
 
         return agent_user
 
@@ -439,8 +466,8 @@ class AgentService:
                 }
             )
 
-        if not user.is_active or (agent_profile and (not agent_profile.is_active or agent_profile.status in [AgentProfile.Status.INACTIVE, AgentProfile.Status.SUSPENDED])):
-            raise ValidationError({"error": "This agent account is currently deactivated or suspended. Please contact platform administrator."})
+        if not user.is_active or (agent_profile and agent_profile.status == AgentProfile.Status.SUSPENDED):
+            raise ValidationError({"error": "This agent account is currently suspended. Please contact platform administrator."})
 
         wallet, _ = Wallet.objects.get_or_create(user=user)
 
