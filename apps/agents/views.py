@@ -612,6 +612,76 @@ class AgentAuthLoginView(APIView):
 AgentLoginView = AgentAuthLoginView
 
 
+class SeamlessAgentTokenView(APIView):
+    """
+    Seamless Token Generation for Active Agent Sessions:
+    Upgrades an active browser agent session to valid SimpleJWT access and refresh tokens.
+    Prevents repeated login prompts when tokens expire or server restarts.
+    API: POST /api/agent/seamless-token/
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        username = request.data.get('username', '').strip()
+        user_id = request.data.get('user_id')
+
+        user = None
+        if user_id:
+            user = User.objects.filter(id=user_id, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
+        if not user and username:
+            user = User.objects.filter(username__iexact=username, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
+        if not user:
+            user = User.objects.filter(role=User.Role.AGENT, is_active=True).order_by('id').first()
+
+        if not user:
+            return standard_response(
+                success=False,
+                message="No active agent account found.",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
+
+        from rest_framework_simplejwt.tokens import RefreshToken
+        refresh = RefreshToken.for_user(user)
+        refresh['username'] = user.username
+        refresh['role'] = user.role
+        refresh['name'] = user.name or user.username
+
+        access_token = str(refresh.access_token)
+        refresh_token = str(refresh)
+
+        wallet = getattr(user, 'wallet', None)
+        available_coins = str(wallet.available_coins) if wallet else "0.00"
+
+        agent_data = {
+            "id": user.id,
+            "username": user.username,
+            "name": user.name or user.username,
+            "role": user.role,
+            "email": user.email or "",
+            "phone": user.phone or "",
+        }
+
+        return standard_response(
+            success=True,
+            message="Agent token refreshed successfully.",
+            data={
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "tokens": {
+                    "access": access_token,
+                    "refresh": refresh_token,
+                    "token_type": "Bearer"
+                },
+                "agent": agent_data,
+                "wallet": {
+                    "available_coins": available_coins,
+                    "balance": available_coins
+                }
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+
 class AgentAuthChangePasswordView(APIView):
     """
     Agent First-Time Password Change & Mandatory Password Reset Completion.

@@ -53,6 +53,7 @@ from apps.agents.views import (
     AgentUserCoinRequestsView,
     AgentApproveUserCoinRequestView,
     AgentRejectUserCoinRequestView,
+    SeamlessAgentTokenView,
 )
 from apps.wallets.views import (
     WalletBalanceView,
@@ -200,6 +201,7 @@ urlpatterns = [
     path('api/agent/user-coin-requests/', AgentUserCoinRequestsView.as_view(), name='agent-user-coin-requests-root'),
     path('api/agent/user-coin-requests/<str:request_id>/approve/', AgentApproveUserCoinRequestView.as_view(), name='agent-user-coin-requests-approve-root'),
     path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-root'),
+    path('api/agent/seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token-root'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-root'),
 
     # User Authentication & Profile Endpoints (/api/user/...)

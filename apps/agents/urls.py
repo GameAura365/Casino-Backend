@@ -35,6 +35,7 @@ from .views import (
     AgentUserCoinRequestsView,
     AgentApproveUserCoinRequestView,
     AgentRejectUserCoinRequestView,
+    SeamlessAgentTokenView,
 )
 from apps.accounts.views import (
     AgentPasswordResetRequestListView,
@@ -139,4 +140,7 @@ urlpatterns = [
     path('user-coin-requests/', AgentUserCoinRequestsView.as_view(), name='agent-user-coin-requests-list'),
     path('user-coin-requests/<str:request_id>/approve/', AgentApproveUserCoinRequestView.as_view(), name='agent-user-coin-requests-approve'),
     path('user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject'),
+
+    # 7.3 Seamless Token Recovery for Active Agent Sessions
+    path('seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token'),
 ]
