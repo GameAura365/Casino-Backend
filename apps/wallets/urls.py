@@ -57,12 +57,15 @@ urlpatterns = [
 
     # View individual purchase request details
     path('purchase-requests/<int:request_id>/', UserCoinPurchaseRequestDetailView.as_view(), name='coin-purchase-request-detail'),
+    path('purchase-requests/<str:request_id>/', UserCoinPurchaseRequestDetailView.as_view(), name='coin-purchase-request-detail-str'),
 
     # Agent verifies payment & approves request (Debits agent, credits player, writes 2 ledgers)
     path('purchase-requests/<int:request_id>/approve/', AgentApproveCoinPurchaseRequestView.as_view(), name='agent-approve-coin-purchase-request'),
+    path('purchase-requests/<str:request_id>/approve/', AgentApproveCoinPurchaseRequestView.as_view(), name='agent-approve-coin-purchase-request-str'),
 
     # Agent rejects request (Records rejection reason, notifies player, no coins transferred)
     path('purchase-requests/<int:request_id>/reject/', AgentRejectCoinPurchaseRequestView.as_view(), name='agent-reject-coin-purchase-request'),
+    path('purchase-requests/<str:request_id>/reject/', AgentRejectCoinPurchaseRequestView.as_view(), name='agent-reject-coin-purchase-request-str'),
 
     # ========================================================================
     # User Coin Selling Request Module (Player -> Agent Selling / Cashout Flow)
@@ -72,16 +75,21 @@ urlpatterns = [
 
     # View individual selling request details
     path('selling-requests/<int:request_id>/', UserCoinSellingRequestDetailView.as_view(), name='coin-selling-request-detail'),
+    path('selling-requests/<str:request_id>/', UserCoinSellingRequestDetailView.as_view(), name='coin-selling-request-detail-str'),
 
     # Agent approves request (Transfers reserved coins to agent wallet)
     path('selling-requests/<int:request_id>/approve/', AgentApproveCoinSellingRequestView.as_view(), name='agent-approve-coin-selling-request'),
+    path('selling-requests/<str:request_id>/approve/', AgentApproveCoinSellingRequestView.as_view(), name='agent-approve-coin-selling-request-str'),
 
     # Agent records external payment reference & payment confirmation (Status: PAYMENT_COMPLETED)
     path('selling-requests/<int:request_id>/confirm-payment/', AgentConfirmPaymentCoinSellingRequestView.as_view(), name='agent-confirm-payment-coin-selling-request'),
+    path('selling-requests/<str:request_id>/confirm-payment/', AgentConfirmPaymentCoinSellingRequestView.as_view(), name='agent-confirm-payment-coin-selling-request-str'),
 
     # Agent rejects request (Unlocks reserved coins back to user available balance)
     path('selling-requests/<int:request_id>/reject/', AgentRejectCoinSellingRequestView.as_view(), name='agent-reject-coin-selling-request'),
+    path('selling-requests/<str:request_id>/reject/', AgentRejectCoinSellingRequestView.as_view(), name='agent-reject-coin-selling-request-str'),
 
     # Player cancels pending selling request (Releases reserved coins)
     path('selling-requests/<int:request_id>/cancel/', UserCancelCoinSellingRequestView.as_view(), name='user-cancel-coin-selling-request'),
+    path('selling-requests/<str:request_id>/cancel/', UserCancelCoinSellingRequestView.as_view(), name='user-cancel-coin-selling-request-str'),
 ]

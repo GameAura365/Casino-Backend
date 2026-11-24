@@ -2,6 +2,8 @@
 Views for Admin and Agent Management Module.
 Enforces role-based permissions, services separation, and strict downline isolation.
 """
+import uuid
+from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
@@ -16,6 +18,8 @@ from rest_framework.views import APIView
 
 from .models import AgentProfile, AgentCoinRequest, AgentPasswordResetRequest, AgentSession
 from .services import AgentService, AgentCoinPurchaseService
+from apps.wallets.models import CoinPurchaseRequest, CoinSellingRequest, Wallet
+from apps.wallets.services import WalletService, UserCoinPurchaseService, UserCoinSellingService
 from .serializers import (
     AdminCreateAgentSerializer,
     AdminUpdateAgentSerializer,
@@ -1290,6 +1294,336 @@ class AdminRejectCoinRequestView(APIView):
             return standard_response(
                 success=False,
                 message="Rejection failed.",
+                errors={"error": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+# ============================================================================
+# 7. Agent Direct Coin Operations (Send Coins directly to User)
+# ============================================================================
+
+class AgentDirectSendCoinsView(APIView):
+    """
+    Agent directly transfers coins to a downline player.
+    Atomically debits the agent's wallet and credits the player's wallet.
+    Both balances are updated and an auditable ledger entry is created.
+    """
+    permission_classes = [IsAgentRole]
+
+    def post(self, request, user_id):
+        # 1. Resolve target player and verify downline ownership
+        target_user = get_object_or_404(User, id=user_id, role=User.Role.USER)
+        if not request.user.is_admin_role:
+            if hasattr(target_user, 'user_profile') and target_user.user_profile.agent != request.user:
+                raise PermissionDenied("Access denied. You can only send coins to players registered under your agency.")
+
+        # 2. Validate amount
+        raw_amount = request.data.get('amount')
+        try:
+            amount = Decimal(str(raw_amount))
+            if amount <= Decimal('0.00'):
+                raise ValueError()
+        except (ValueError, TypeError):
+            return standard_response(
+                success=False,
+                message="Invalid coin amount. Amount must be a positive number greater than 0.",
+                errors={"amount": "Must be greater than 0."},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        notes = (request.data.get('notes') or request.data.get('description') or '').strip()
+
+        # 3. Check agent balance
+        agent_wallet = WalletService.get_or_create_wallet(request.user)
+        if agent_wallet.available_coins < amount:
+            return standard_response(
+                success=False,
+                message=f"Insufficient coins. Your available balance is {agent_wallet.available_coins} coins, but requested transfer is {amount} coins.",
+                errors={"amount": f"Insufficient agent balance ({agent_wallet.available_coins} available)."},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # 4. Atomic double-entry transfer
+            sender_w, receiver_w, s_tx, r_tx = WalletService.transfer_coins(
+                sender=request.user,
+                receiver=target_user,
+                amount=amount,
+                description=f"Agent direct coin allocation" + (f": {notes}" if notes else ""),
+                reference_id=f"AGTR-{uuid.uuid4().hex[:8].upper()}",
+                performed_by=request.user
+            )
+
+            # Refresh both wallets
+            sender_w.refresh_from_db()
+            receiver_w.refresh_from_db()
+
+            # 5. Notify player
+            from apps.notifications.services import NotificationService
+            from apps.notifications.models import Notification
+            NotificationService.create_notification(
+                user=target_user,
+                title="Coins Received from Agent",
+                message=f"Agent '{request.user.username}' has sent {amount} coins to your wallet." + (f" Note: {notes}" if notes else ""),
+                notification_type=Notification.NotificationType.TRANSACTION
+            )
+
+            return standard_response(
+                success=True,
+                message=f"Successfully sent {amount} coins to player '{target_user.username}'.",
+                data={
+                    "user_id": target_user.id,
+                    "username": target_user.username,
+                    "name": target_user.name or target_user.username,
+                    "transferred_coins": str(amount),
+                    "agent_available_balance": str(sender_w.available_coins),
+                    "user_available_balance": str(receiver_w.available_coins),
+                    "sender_transaction_id": str(s_tx.tx_id),
+                    "receiver_transaction_id": str(r_tx.tx_id),
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="Failed to transfer coins.",
+                errors={"error": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+# ============================================================================
+# 8. Unified Agent User Coin Requests (Buy & Sell Requisitions)
+# ============================================================================
+
+class AgentUserCoinRequestsView(APIView):
+    """
+    Unified endpoint for Agent Portal to view all incoming user coin requests:
+    - BUY requests (CoinPurchaseRequest: player buying coins from agent)
+    - SELL requests (CoinSellingRequest: player selling/cashing out coins to agent)
+    """
+    permission_classes = [IsAgentRole]
+
+    def get(self, request):
+        status_filter = (request.query_params.get('status') or 'all').strip().lower()
+        type_filter = (request.query_params.get('type') or 'all').strip().upper()
+        search = (request.query_params.get('search') or '').strip().lower()
+
+        results = []
+
+        # 1. Fetch Buy Requests (CoinPurchaseRequest)
+        if type_filter in ('ALL', 'BUY'):
+            buy_qs = CoinPurchaseRequest.objects.filter(agent=request.user).select_related('user', 'user__user_profile')
+            if status_filter != 'all':
+                buy_qs = buy_qs.filter(status__iexact=status_filter)
+            for req in buy_qs.order_by('-created_at')[:200]:
+                u = req.user
+                if search and (search not in u.username.lower() and search not in (u.name or '').lower() and search not in (u.phone or '')):
+                    continue
+                results.append({
+                    "id": req.request_id,
+                    "db_id": req.id,
+                    "type": "BUY",
+                    "request_type": "BUY",
+                    "userId": str(u.id),
+                    "userName": u.name or u.username,
+                    "userUsername": u.username,
+                    "userMobile": u.phone or "",
+                    "amount": float(req.amount),
+                    "status": "Pending" if req.status == CoinPurchaseRequest.Status.PENDING else ("Approved" if req.status == CoinPurchaseRequest.Status.APPROVED else "Rejected"),
+                    "requestedAt": req.created_at.isoformat(),
+                    "paymentMode": req.payment_mode or "UPI",
+                    "paymentReference": req.payment_reference or "",
+                    "note": req.user_notes or "",
+                    "agentRemarks": req.agent_remarks or "",
+                    "resolvedAt": req.verified_at.isoformat() if req.verified_at else None
+                })
+
+        # 2. Fetch Sell Requests (CoinSellingRequest)
+        if type_filter in ('ALL', 'SELL'):
+            sell_qs = CoinSellingRequest.objects.filter(agent=request.user).select_related('user', 'user__user_profile')
+            if status_filter != 'all':
+                if status_filter == 'approved':
+                    sell_qs = sell_qs.filter(status__in=[CoinSellingRequest.Status.APPROVED, CoinSellingRequest.Status.PAYMENT_COMPLETED, CoinSellingRequest.Status.PAYMENT_PENDING])
+                else:
+                    sell_qs = sell_qs.filter(status__iexact=status_filter)
+            for req in sell_qs.order_by('-created_at')[:200]:
+                u = req.user
+                if search and (search not in u.username.lower() and search not in (u.name or '').lower() and search not in (u.phone or '')):
+                    continue
+                is_approved = req.status in (CoinSellingRequest.Status.APPROVED, CoinSellingRequest.Status.PAYMENT_COMPLETED, CoinSellingRequest.Status.PAYMENT_PENDING)
+                results.append({
+                    "id": req.request_id,
+                    "db_id": req.id,
+                    "type": "SELL",
+                    "request_type": "SELL",
+                    "userId": str(u.id),
+                    "userName": u.name or u.username,
+                    "userUsername": u.username,
+                    "userMobile": u.phone or "",
+                    "amount": float(req.amount),
+                    "status": "Approved" if is_approved else ("Rejected" if req.status == CoinSellingRequest.Status.REJECTED else "Pending"),
+                    "requestedAt": req.created_at.isoformat(),
+                    "paymentMode": req.payout_mode or "UPI",
+                    "paymentReference": req.payment_reference or "",
+                    "note": req.user_notes or "",
+                    "agentRemarks": req.agent_remarks or "",
+                    "payoutDetails": {
+                        "payout_mode": req.payout_mode,
+                        "upi_id": req.upi_id,
+                        "account_holder_name": req.account_holder_name,
+                        "account_number": req.account_number,
+                        "ifsc_code": req.ifsc_code,
+                        "bank_name": req.bank_name
+                    },
+                    "resolvedAt": (req.approved_at or req.rejected_at or req.payment_confirmed_at).isoformat() if (req.approved_at or req.rejected_at or req.payment_confirmed_at) else None
+                })
+
+        # Sort newest first
+        results.sort(key=lambda r: r["requestedAt"], reverse=True)
+
+        return standard_response(
+            success=True,
+            message="User coin requests retrieved successfully.",
+            data={
+                "count": len(results),
+                "results": results
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+
+class AgentApproveUserCoinRequestView(APIView):
+    """
+    Agent approves a player coin request (Buy or Sell):
+    - BUY: Agent wallet debited, User wallet credited.
+    - SELL: User reserved coins transferred to Agent wallet.
+    - Both balances and transaction ledgers updated atomically.
+    """
+    permission_classes = [IsAgentRole]
+
+    def post(self, request, request_id):
+        agent_remarks = (request.data.get('agent_remarks') or request.data.get('notes') or '').strip()
+        payment_reference = (request.data.get('payment_reference') or '').strip()
+
+        req_str = str(request_id).strip()
+
+        # Check if it's a Buy request
+        is_buy = req_str.startswith('UPR-') or CoinPurchaseRequest.objects.filter(request_id__iexact=req_str).exists() or (req_str.isdigit() and CoinPurchaseRequest.objects.filter(id=int(req_str)).exists())
+
+        try:
+            if is_buy:
+                coin_req, s_tx, r_tx = UserCoinPurchaseService.approve_purchase_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    agent_remarks=agent_remarks
+                )
+                coin_req.agent.wallet.refresh_from_db()
+                coin_req.user.wallet.refresh_from_db()
+                return standard_response(
+                    success=True,
+                    message=f"Buy request {coin_req.request_id} approved. Successfully sent {coin_req.amount} coins to player '{coin_req.user.username}'.",
+                    data={
+                        "request_id": coin_req.request_id,
+                        "type": "BUY",
+                        "status": "Approved",
+                        "transferred_coins": str(coin_req.amount),
+                        "agent_available_balance": str(coin_req.agent.wallet.available_coins),
+                        "user_available_balance": str(coin_req.user.wallet.available_coins),
+                    },
+                    status_code=status.HTTP_200_OK
+                )
+            else:
+                # Sell request
+                coin_req, s_tx, r_tx = UserCoinSellingService.approve_selling_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    payment_reference=payment_reference,
+                    agent_remarks=agent_remarks
+                )
+                coin_req.agent.wallet.refresh_from_db()
+                coin_req.user.wallet.refresh_from_db()
+                return standard_response(
+                    success=True,
+                    message=f"Sell request {coin_req.request_id} approved. {coin_req.amount} coins acquired from player '{coin_req.user.username}'.",
+                    data={
+                        "request_id": coin_req.request_id,
+                        "type": "SELL",
+                        "status": "Approved",
+                        "acquired_coins": str(coin_req.amount),
+                        "agent_available_balance": str(coin_req.agent.wallet.available_coins),
+                        "user_available_balance": str(coin_req.user.wallet.available_coins),
+                    },
+                    status_code=status.HTTP_200_OK
+                )
+        except (DjangoValidationError, ValidationError, PermissionDenied) as e:
+            err = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else str(e))
+            return standard_response(
+                success=False,
+                message="Failed to approve request.",
+                errors=err,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="Approval error.",
+                errors={"error": str(e)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class AgentRejectUserCoinRequestView(APIView):
+    """
+    Agent declines a player coin request (Buy or Sell):
+    - BUY: Request rejected, no coins transferred.
+    - SELL: Reserved coins released back to user available balance.
+    """
+    permission_classes = [IsAgentRole]
+
+    def post(self, request, request_id):
+        reason = (request.data.get('reason') or request.data.get('agent_remarks') or request.data.get('notes') or 'Declined by agent operator.').strip()
+        req_str = str(request_id).strip()
+
+        is_buy = req_str.startswith('UPR-') or CoinPurchaseRequest.objects.filter(request_id__iexact=req_str).exists() or (req_str.isdigit() and CoinPurchaseRequest.objects.filter(id=int(req_str)).exists())
+
+        try:
+            if is_buy:
+                coin_req = UserCoinPurchaseService.reject_purchase_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    agent_remarks=reason
+                )
+            else:
+                coin_req = UserCoinSellingService.reject_selling_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    agent_remarks=reason
+                )
+
+            return standard_response(
+                success=True,
+                message=f"Request {coin_req.request_id} has been rejected.",
+                data={
+                    "request_id": coin_req.request_id,
+                    "status": "Rejected",
+                    "reason": reason
+                },
+                status_code=status.HTTP_200_OK
+            )
+        except (DjangoValidationError, ValidationError, PermissionDenied) as e:
+            err = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else str(e))
+            return standard_response(
+                success=False,
+                message="Failed to reject request.",
+                errors=err,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except Exception as e:
+            return standard_response(
+                success=False,
+                message="Rejection error.",
                 errors={"error": str(e)},
                 status_code=status.HTTP_400_BAD_REQUEST
             )

@@ -31,6 +31,10 @@ from .views import (
     AgentCoinRequestDetailView,
     AdminApproveCoinRequestView,
     AdminRejectCoinRequestView,
+    AgentDirectSendCoinsView,
+    AgentUserCoinRequestsView,
+    AgentApproveUserCoinRequestView,
+    AgentRejectUserCoinRequestView,
 )
 from apps.accounts.views import (
     AgentPasswordResetRequestListView,
@@ -125,4 +129,14 @@ urlpatterns = [
     # 4.4 Admin rejects request (No coins credited, records reason, notifies agent)
     path('coin-requests/<str:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-reject-coin-request'),
     path('coin-requests/<str:request_id>/rejected/', AdminRejectCoinRequestView.as_view(), name='admin-reject-coin-request-alias'),
+    # ========================================================================
+    # 7. Agent User Coin Operations & Requests
+    # ========================================================================
+    # 7.1 Direct send coins to downline user
+    path('users/<int:user_id>/send-coins/', AgentDirectSendCoinsView.as_view(), name='agent-user-send-coins'),
+
+    # 7.2 Unified User Coin Requests (Buy & Sell requests from downline players)
+    path('user-coin-requests/', AgentUserCoinRequestsView.as_view(), name='agent-user-coin-requests-list'),
+    path('user-coin-requests/<str:request_id>/approve/', AgentApproveUserCoinRequestView.as_view(), name='agent-user-coin-requests-approve'),
+    path('user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject'),
 ]

@@ -560,7 +560,7 @@ class UserCoinPurchaseService:
     @transaction.atomic
     def approve_purchase_request(
         cls,
-        request_id: int,
+        request_id,
         agent_user: User,
         agent_remarks: str = ""
     ) -> tuple[CoinPurchaseRequest, WalletTransaction, WalletTransaction]:
@@ -576,11 +576,19 @@ class UserCoinPurchaseService:
         Player receives in-app approval notification.
         """
         try:
-            coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                'user', 'agent', 'user__user_profile'
-            ).get(id=request_id)
+            req_str = str(request_id).strip()
+            if req_str.isdigit():
+                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(id=int(req_str)).first()
+            else:
+                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(request_id__iexact=req_str).first()
+            if not coin_req:
+                raise CoinPurchaseRequest.DoesNotExist()
         except CoinPurchaseRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin purchase request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
         # Ensure an agent can ONLY process requests from their assigned users
         if coin_req.agent != agent_user and not agent_user.is_admin_role:
@@ -635,7 +643,7 @@ class UserCoinPurchaseService:
     @transaction.atomic
     def reject_purchase_request(
         cls,
-        request_id: int,
+        request_id,
         agent_user: User,
         agent_remarks: str = ""
     ) -> CoinPurchaseRequest:
@@ -647,11 +655,19 @@ class UserCoinPurchaseService:
         Player receives in-app rejection notification with reason.
         """
         try:
-            coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                'user', 'agent', 'user__user_profile'
-            ).get(id=request_id)
+            req_str = str(request_id).strip()
+            if req_str.isdigit():
+                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(id=int(req_str)).first()
+            else:
+                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(request_id__iexact=req_str).first()
+            if not coin_req:
+                raise CoinPurchaseRequest.DoesNotExist()
         except CoinPurchaseRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin purchase request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
         # Ensure an agent can ONLY process requests from their assigned users
         if coin_req.agent != agent_user and not agent_user.is_admin_role:
@@ -827,7 +843,7 @@ class UserCoinSellingService:
     @transaction.atomic
     def approve_selling_request(
         cls,
-        request_id: int,
+        request_id,
         agent_user: User,
         payment_reference: str = "",
         payment_mode: str = "",
@@ -842,11 +858,19 @@ class UserCoinSellingService:
         - Notifies player.
         """
         try:
-            selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                'user', 'agent', 'user__user_profile'
-            ).get(id=request_id)
+            req_str = str(request_id).strip()
+            if req_str.isdigit():
+                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(id=int(req_str)).first()
+            else:
+                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(request_id__iexact=req_str).first()
+            if not selling_req:
+                raise CoinSellingRequest.DoesNotExist()
         except CoinSellingRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin selling request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin selling request with ID '{request_id}' does not exist."})
 
         # Downline agency check
         if selling_req.agent != agent_user and not agent_user.is_admin_role:
@@ -970,7 +994,7 @@ class UserCoinSellingService:
     @transaction.atomic
     def reject_selling_request(
         cls,
-        request_id: int,
+        request_id,
         agent_user: User,
         agent_remarks: str = ""
     ) -> CoinSellingRequest:
@@ -978,11 +1002,19 @@ class UserCoinSellingService:
         6 & 10: On rejection, reserved coins are released back to user's available balance.
         """
         try:
-            selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                'user', 'agent', 'user__user_profile'
-            ).get(id=request_id)
+            req_str = str(request_id).strip()
+            if req_str.isdigit():
+                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(id=int(req_str)).first()
+            else:
+                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
+                    'user', 'agent', 'user__user_profile'
+                ).filter(request_id__iexact=req_str).first()
+            if not selling_req:
+                raise CoinSellingRequest.DoesNotExist()
         except CoinSellingRequest.DoesNotExist:
-            raise ValidationError({"error": f"Coin selling request with ID {request_id} does not exist."})
+            raise ValidationError({"error": f"Coin selling request with ID '{request_id}' does not exist."})
 
         if selling_req.agent != agent_user and not agent_user.is_admin_role:
             raise PermissionDenied("Access denied. You can only reject requests assigned to your agency.")

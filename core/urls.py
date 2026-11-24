@@ -48,6 +48,15 @@ from apps.agents.views import (
     AgentUserListCreateView,
     AgentUserDetailUpdateView,
     AgentUserToggleStatusView,
+    AgentDirectSendCoinsView,
+    AgentUserCoinRequestsView,
+    AgentApproveUserCoinRequestView,
+    AgentRejectUserCoinRequestView,
+)
+from apps.wallets.views import (
+    WalletBalanceView,
+    UserCoinPurchaseRequestListCreateView,
+    UserCoinSellingRequestListCreateView,
 )
 from apps.notifications.views import (
     NotificationListView,
@@ -185,6 +194,13 @@ urlpatterns = [
     path('api/agent/password-requests/<int:request_id>/reset/', AgentPasswordResetApproveView.as_view(), name='agent-password-requests-reset-root'),
     path('api/agent/password-requests/<int:request_id>/reject/', AgentPasswordResetRejectView.as_view(), name='agent-password-requests-reject-root'),
 
+    # Agent User Coin Management & Requests
+    path('api/agent/users/<int:user_id>/send-coins/', AgentDirectSendCoinsView.as_view(), name='agent-user-send-coins-root'),
+    path('api/agent/user-coin-requests/', AgentUserCoinRequestsView.as_view(), name='agent-user-coin-requests-root'),
+    path('api/agent/user-coin-requests/<str:request_id>/approve/', AgentApproveUserCoinRequestView.as_view(), name='agent-user-coin-requests-approve-root'),
+    path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-root'),
+    path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-root'),
+
     # User Authentication & Profile Endpoints (/api/user/...)
     path('api/user/login/', UserLoginView.as_view(), name='user-login-root'),
     path('api/users/login/', UserLoginView.as_view(), name='users-login-root'),
@@ -193,6 +209,11 @@ urlpatterns = [
     path('api/user/forgot-password/', UserForgotPasswordView.as_view(), name='user-forgot-password-root'),
     path('api/user/register/', UserRegistrationByAgentView.as_view(), name='user-register-root'),
     path('api/user/profile/', UserProfileView.as_view(), name='user-profile-root'),
+
+    # User Coin Operations & Wallet Endpoints
+    path('api/user/buy-coins/', UserCoinPurchaseRequestListCreateView.as_view(), name='user-buy-coins-root'),
+    path('api/user/sell-coins/', UserCoinSellingRequestListCreateView.as_view(), name='user-sell-coins-root'),
+    path('api/user/wallet/balance/', WalletBalanceView.as_view(), name='user-wallet-balance-root'),
 ]
 
 # Static & Media routing in development
