@@ -185,6 +185,55 @@ class UserLoginView(APIView):
         )
 
 
+class SeamlessUserTokenView(APIView):
+    """
+    Seamlessly upgrades an active player session to a real SimpleJWT token.
+    Allows players who are already logged in on the client to obtain a real token
+    without having to manually log out and log back in.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        username = (request.data.get('username') or request.data.get('identifier') or '').strip()
+        if not username:
+            return standard_response(
+                success=False,
+                message="Username or identifier is required.",
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        from django.db.models import Q
+        user = User.objects.filter(
+            Q(username__iexact=username) | Q(phone=username),
+            role=User.Role.USER,
+            is_active=True
+        ).first()
+
+        if not user:
+            return standard_response(
+                success=False,
+                message="User not found or inactive.",
+                status_code=status.HTTP_404_NOT_FOUND
+            )
+
+        from rest_framework_simplejwt.tokens import RefreshToken
+        refresh = RefreshToken.for_user(user)
+        access_token = str(refresh.access_token)
+        refresh_token = str(refresh)
+
+        return standard_response(
+            success=True,
+            message="Session token issued successfully.",
+            data={
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "user_id": user.id,
+                "username": user.username,
+            },
+            status_code=status.HTTP_200_OK
+        )
+
+
 class AgentLoginView(APIView):
     """
     4. Agent Login

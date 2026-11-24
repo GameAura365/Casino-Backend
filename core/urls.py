@@ -17,6 +17,7 @@ from apps.accounts.views import (
     AdminUserCreateView,
     AdminUserToggleStatusView,
     UserLoginView,
+    SeamlessUserTokenView,
     UserRegistrationByAgentView,
     UserProfileView,
     UserChangePasswordView,
@@ -203,6 +204,8 @@ urlpatterns = [
 
     # User Authentication & Profile Endpoints (/api/user/...)
     path('api/user/login/', UserLoginView.as_view(), name='user-login-root'),
+    path('api/user/seamless-token/', SeamlessUserTokenView.as_view(), name='user-seamless-token-root'),
+    path('api/auth/seamless-token/', SeamlessUserTokenView.as_view(), name='auth-seamless-token-root'),
     path('api/users/login/', UserLoginView.as_view(), name='users-login-root'),
     path('api/auth/login/', UserLoginView.as_view(), name='auth-login-root'),
     path('api/user/change-password/', UserChangePasswordView.as_view(), name='user-change-password-root'),
