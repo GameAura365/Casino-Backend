@@ -596,12 +596,17 @@ class UserCoinPurchaseService:
         except CoinPurchaseRequest.DoesNotExist:
             raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
-        # Ensure an agent can ONLY process requests from their assigned users
+        # Ensure an agent can process requests assigned to their agency or their downline users
         if coin_req.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
+            if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent == agent_user:
+                pass
+            else:
+                raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
 
-        if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. This player is not assigned under your agency.")
+        # Ensure user profile is tied to this agent if previously unset
+        if hasattr(coin_req.user, 'user_profile') and not coin_req.user.user_profile.agent:
+            coin_req.user.user_profile.agent = agent_user
+            coin_req.user.user_profile.save(update_fields=['agent'])
 
         # Prevent duplicate approvals / processing
         if coin_req.status != CoinPurchaseRequest.Status.PENDING:
@@ -675,12 +680,17 @@ class UserCoinPurchaseService:
         except CoinPurchaseRequest.DoesNotExist:
             raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
-        # Ensure an agent can ONLY process requests from their assigned users
+        # Ensure an agent can process requests assigned to their agency or their downline users
         if coin_req.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
+            if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent == agent_user:
+                pass
+            else:
+                raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
 
-        if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. This player is not assigned under your agency.")
+        # Ensure user profile is tied to this agent if previously unset
+        if hasattr(coin_req.user, 'user_profile') and not coin_req.user.user_profile.agent:
+            coin_req.user.user_profile.agent = agent_user
+            coin_req.user.user_profile.save(update_fields=['agent'])
 
         # Prevent duplicate rejection/processing
         if coin_req.status != CoinPurchaseRequest.Status.PENDING:
@@ -716,7 +726,9 @@ class UserCoinPurchaseService:
         if user.is_user_role:
             qs = CoinPurchaseRequest.objects.filter(user=user).select_related('agent', 'agent__agent_profile')
         elif user.is_agent_role:
-            qs = CoinPurchaseRequest.objects.filter(agent=user).select_related('user', 'user__user_profile')
+            qs = CoinPurchaseRequest.objects.filter(
+                models.Q(agent=user) | models.Q(user__user_profile__agent=user)
+            ).select_related('user', 'user__user_profile').distinct()
         elif user.is_admin_role:
             qs = CoinPurchaseRequest.objects.all().select_related('user', 'agent', 'agent__agent_profile')
         else:
@@ -891,10 +903,14 @@ class UserCoinSellingService:
 
         # Downline agency check
         if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. You can only process coin selling requests assigned to your agency.")
+            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
+                pass
+            else:
+                raise PermissionDenied("Access denied. You can only process coin selling requests assigned to your agency.")
 
-        if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. This player is not assigned under your agency.")
+        if hasattr(selling_req.user, 'user_profile') and not selling_req.user.user_profile.agent:
+            selling_req.user.user_profile.agent = agent_user
+            selling_req.user.user_profile.save(update_fields=['agent'])
 
         # Prevent double processing
         if selling_req.status != CoinSellingRequest.Status.PENDING:
@@ -966,10 +982,10 @@ class UserCoinSellingService:
             raise ValidationError({"error": f"Coin selling request with ID {request_id} does not exist."})
 
         if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. You can only confirm payment for requests assigned to your agency.")
-
-        if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. This player is not assigned under your agency.")
+            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
+                pass
+            else:
+                raise PermissionDenied("Access denied. You can only confirm payment for requests assigned to your agency.")
 
         if selling_req.status == CoinSellingRequest.Status.PAYMENT_COMPLETED:
             raise ValidationError({
@@ -1034,10 +1050,10 @@ class UserCoinSellingService:
             raise ValidationError({"error": f"Coin selling request with ID '{request_id}' does not exist."})
 
         if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. You can only reject requests assigned to your agency.")
-
-        if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent != agent_user and not agent_user.is_admin_role:
-            raise PermissionDenied("Access denied. This player is not assigned under your agency.")
+            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
+                pass
+            else:
+                raise PermissionDenied("Access denied. You can only reject requests assigned to your agency.")
 
         if selling_req.status != CoinSellingRequest.Status.PENDING:
             raise ValidationError({
@@ -1120,7 +1136,9 @@ class UserCoinSellingService:
         if user.is_user_role:
             qs = CoinSellingRequest.objects.filter(user=user).select_related('agent', 'agent__agent_profile')
         elif user.is_agent_role:
-            qs = CoinSellingRequest.objects.filter(agent=user).select_related('user', 'user__user_profile')
+            qs = CoinSellingRequest.objects.filter(
+                models.Q(agent=user) | models.Q(user__user_profile__agent=user)
+            ).select_related('user', 'user__user_profile').distinct()
         elif user.is_admin_role:
             qs = CoinSellingRequest.objects.all().select_related('user', 'agent', 'agent__agent_profile')
         else:

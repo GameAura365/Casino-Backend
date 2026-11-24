@@ -1418,7 +1418,12 @@ class AgentUserCoinRequestsView(APIView):
 
         # 1. Fetch Buy Requests (CoinPurchaseRequest)
         if type_filter in ('ALL', 'BUY'):
-            buy_qs = CoinPurchaseRequest.objects.filter(agent=request.user).select_related('user', 'user__user_profile')
+            if request.user.is_admin_role:
+                buy_qs = CoinPurchaseRequest.objects.all().select_related('user', 'user__user_profile')
+            else:
+                buy_qs = CoinPurchaseRequest.objects.filter(
+                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
+                ).select_related('user', 'user__user_profile').distinct()
             if status_filter != 'all':
                 buy_qs = buy_qs.filter(status__iexact=status_filter)
             for req in buy_qs.order_by('-created_at')[:200]:
@@ -1446,7 +1451,12 @@ class AgentUserCoinRequestsView(APIView):
 
         # 2. Fetch Sell Requests (CoinSellingRequest)
         if type_filter in ('ALL', 'SELL'):
-            sell_qs = CoinSellingRequest.objects.filter(agent=request.user).select_related('user', 'user__user_profile')
+            if request.user.is_admin_role:
+                sell_qs = CoinSellingRequest.objects.all().select_related('user', 'user__user_profile')
+            else:
+                sell_qs = CoinSellingRequest.objects.filter(
+                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
+                ).select_related('user', 'user__user_profile').distinct()
             if status_filter != 'all':
                 if status_filter == 'approved':
                     sell_qs = sell_qs.filter(status__in=[CoinSellingRequest.Status.APPROVED, CoinSellingRequest.Status.PAYMENT_COMPLETED, CoinSellingRequest.Status.PAYMENT_PENDING])
