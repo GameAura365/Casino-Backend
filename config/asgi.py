@@ -12,14 +12,20 @@ from django.core.asgi import get_asgi_application
 from channels.routing import ProtocolTypeRouter, URLRouter
 from apps.notifications.middleware import JWTAuthMiddlewareStack
 import apps.notifications.routing
+import apps.games.andhra_bhar.routing
 
 django_http_app = get_asgi_application()
+
+all_websocket_routes = (
+    apps.notifications.routing.websocket_urlpatterns +
+    apps.games.andhra_bhar.routing.websocket_urlpatterns
+)
 
 application = ProtocolTypeRouter({
     "http": django_http_app,
     "websocket": JWTAuthMiddlewareStack(
         URLRouter(
-            apps.notifications.routing.websocket_urlpatterns
+            all_websocket_routes
         )
     ),
 })

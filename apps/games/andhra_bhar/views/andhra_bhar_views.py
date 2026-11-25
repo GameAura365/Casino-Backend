@@ -1,0 +1,105 @@
+"""
+Andhra Bhar API Views.
+Handles game creation, status query, result declaration, and player history.
+"""
+from rest_framework.views import APIView
+from rest_framework.permissions import IsAuthenticated
+from rest_framework import status
+from rest_framework.response import Response
+from core.utils.responses import standard_response
+from ..serializers.andhra_bhar_serializers import (
+    CreateGameRequestSerializer,
+    GameHistorySerializer,
+)
+from ..services.andhra_bhar_service import AndhraBharService
+from ..repositories.andhra_bhar_repository import AndhraBharRepository
+
+
+class CreateGameView(APIView):
+    """
+    POST /api/game/create & POST /api/v1/andhra-bhar/create/
+    Creates a new game round, deducts bet amount from wallet, starts timer.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = CreateGameRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = AndhraBharService.create_game(
+            user=request.user,
+            selection=serializer.validated_data['selection'],
+            bet_amount=serializer.validated_data['resolved_bet_amount'],
+            countdown=serializer.validated_data.get('countdown', 10)
+        )
+
+        # Returns uniform envelope containing the requested fields
+        return Response({
+            "success": True,
+            "message": "Game round started successfully.",
+            "gameId": data["gameId"],
+            "status": data["status"],
+            "countdown": data["countdown"],
+            "data": data
+        }, status=status.HTTP_201_CREATED)
+
+
+class GameStatusView(APIView):
+    """
+    GET /api/game/<str:game_id>/ & GET /api/v1/andhra-bhar/<str:game_id>/status/
+    Fetches remaining countdown time and game status.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, game_id: str):
+        data = AndhraBharService.get_game_status(game_id=game_id, user=request.user)
+
+        return Response({
+            "success": True,
+            "message": "Game status retrieved successfully.",
+            "gameId": data["gameId"],
+            "remainingTime": data["remainingTime"],
+            "status": data["status"],
+            "data": data
+        }, status=status.HTTP_200_OK)
+
+
+class GameResultView(APIView):
+    """
+    GET /api/game/<str:game_id>/result/ & GET /api/v1/andhra-bhar/<str:game_id>/result/
+    Declares outcome upon countdown completion, calculates winnings, credits wallet.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, game_id: str):
+        data = AndhraBharService.declare_result(game_id=game_id, user=request.user)
+
+        return Response({
+            "success": True,
+            "message": "Game result declared successfully.",
+            "gameId": data["gameId"],
+            "selection": data["selection"],
+            "result": data["result"],
+            "status": data["status"],
+            "betAmount": data["betAmount"],
+            "winAmount": data["winAmount"],
+            "winningSide": data.get("winningSide"),
+            "data": data
+        }, status=status.HTTP_200_OK)
+
+
+class GameHistoryView(APIView):
+    """
+    GET /api/v1/andhra-bhar/history/
+    Retrieves user's previous Andhra Bhar rounds.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        rounds = AndhraBharRepository.get_user_history(user=request.user, limit=50)
+        serializer = GameHistorySerializer(rounds, many=True)
+        return standard_response(
+            data=serializer.data,
+            message="User game history retrieved successfully.",
+            status_code=status.HTTP_200_OK
+        )

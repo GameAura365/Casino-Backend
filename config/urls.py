@@ -118,6 +118,11 @@ urlpatterns = [
     path('api/v2/', include('config.api_v2_urls', namespace='v2')),
 
     # ========================================================================
+    # Direct Andhra Bhar Game Endpoints
+    # ========================================================================
+    path('api/game/', include('apps.games.andhra_bhar.urls', namespace='direct-game')),
+
+    # ========================================================================
     # Modular Monolith Legacy Aliases (Rule 16 & 17: Zero Business Breaking)
     # ========================================================================
     path('api/accounts/', include('apps.accounts.urls', namespace='legacy-accounts')),

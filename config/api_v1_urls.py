@@ -19,6 +19,9 @@ urlpatterns = [
     # Dragon Tiger Casino Game
     path('dragon-tiger/', include('apps.games.dragon_tiger.urls', namespace='dragon-tiger')),
 
+    # Andhra Bhar Casino Game
+    path('andhra-bhar/', include('apps.games.andhra_bhar.urls', namespace='andhra-bhar')),
+
     # Match Rooms & Gameplay Sessions
     path('matches/', include('apps.matches.urls', namespace='matches')),
 

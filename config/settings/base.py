@@ -77,6 +77,7 @@ LOCAL_APPS = [
     'apps.wallet',
     'apps.games',
     'apps.games.dragon_tiger',
+    'apps.games.andhra_bhar',
     'apps.matches',
     'apps.notifications',
 ]
