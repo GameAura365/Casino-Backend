@@ -304,3 +304,57 @@ class DragonTigerTests(APITestCase):
         self.assertEqual(leaderboard_res.status_code, status.HTTP_200_OK)
         leaderboard_data = leaderboard_res.data.get('data', leaderboard_res.data)
         self.assertIn('leaderboard', leaderboard_data)
+
+    def test_07_duplicate_deal_is_idempotent(self):
+        """A repeated deal for an already settled round must not 500."""
+        room = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        payload = {"room_id": room['room_id'], "round_id": room['round_id']}
+
+        first = self.client.post(self.deal_url, payload, format='json')
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+
+        second = self.client.post(self.deal_url, payload, format='json')
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        data = second.data.get('data', second.data)
+        self.assertEqual(data['message'], 'Round was already settled')
+        self.assertEqual(data['round_id'], room['round_id'])
+        self.assertIn('next_round', data)
+        self.assertNotEqual(data['next_round']['round_id'], room['round_id'])
+
+    def test_08_domain_validation_returns_400_not_500(self):
+        """Domain rule violations (closed betting window) are client errors."""
+        room = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        self.client.post(self.deal_url, {
+            "room_id": room['room_id'], "round_id": room['round_id']
+        }, format='json')
+
+        res = self.client.post(self.place_bet_url, {
+            "room_id": room['room_id'],
+            "round_id": room['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 100,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(res.data.get('success', True))
+        self.assertIn('closed', res.data.get('message', ''))
+
+    def test_09_db_quota_error_is_clean_503(self):
+        """MySQL 1226 is a retryable 503, never an uncaught 500."""
+        from django.db.utils import OperationalError
+        from core.exceptions import custom_exception_handler
+        from core.middleware.database_resilience import DatabaseResilienceMiddleware
+
+        exc = OperationalError(
+            "(1226, \"User 'user' has exceeded the 'max_connections_per_hour' "
+            "resource (current value: 500)\")"
+        )
+
+        handler_response = custom_exception_handler(exc, {})
+        self.assertEqual(handler_response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(handler_response.data['errors']['code'], 'DB_QUOTA_EXCEEDED')
+        self.assertEqual(handler_response.headers['Retry-After'], '60')
+
+        middleware = DatabaseResilienceMiddleware(lambda request: None)
+        middleware_response = middleware.process_exception(None, exc)
+        self.assertEqual(middleware_response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(middleware_response['Retry-After'], '60')

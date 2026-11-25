@@ -1,19 +1,23 @@
 """
 Domain Exceptions for Gaming Backend Architecture.
+Inherits from rest_framework.exceptions.APIException so DRF natively handles all
+domain validation and rule errors with appropriate HTTP status codes (never 500).
 """
+from rest_framework.exceptions import APIException
 from rest_framework import status
 
 
-class DomainException(Exception):
+class DomainException(APIException):
     """Base domain exception."""
     default_message = "A domain error occurred."
     default_status_code = status.HTTP_400_BAD_REQUEST
 
     def __init__(self, message=None, errors=None, status_code=None):
-        super().__init__(message or self.default_message)
+        self.status_code = status_code or self.default_status_code
         self.message = message or self.default_message
         self.errors = errors or {}
-        self.status_code = status_code or self.default_status_code
+        self.detail = self.message
+        super().__init__(detail=self.message, code=self.status_code)
 
 
 class InsufficientBalanceException(DomainException):

@@ -90,6 +90,7 @@ AUTH_USER_MODEL = 'accounts.User'
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # Must be loaded as high as possible
     'django.middleware.security.SecurityMiddleware',
+    'core.middleware.database_resilience.DatabaseResilienceMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -134,16 +135,27 @@ def _can_connect_mysql(host, port, user, password, db, timeout=5.0):
             database=db,
             connect_timeout=timeout,
         )
-        conn.close()
+        try:
+            # A TCP connect alone does not reveal quota errors such as MySQL
+            # 1226 (max_connections_per_hour). Run a real query so we fall back
+            # cleanly instead of starting with a broken MySQL configuration.
+            with conn.cursor() as cur:
+                cur.execute('SELECT 1')
+        finally:
+            conn.close()
         return True, None
     except Exception as exc:
         return False, str(exc)
 
-_mysql_host = os.getenv('DB_HOST', '193.203.184.99')
-_mysql_port = os.getenv('DB_PORT', '3306')
-_mysql_name = os.getenv('DB_NAME', 'u237482260_doctordb')
-_mysql_user = os.getenv('DB_USER', 'u237482260_doctoruser')
-_mysql_pass = os.getenv('DB_PASSWORD', 'Doctor@DB2026')
+# Shared-hosting MySQL accounts often have a per-hour connection quota. If this
+# backend shares its DB user with the other apps, raise that quota or set
+# dedicated credentials here (in .env) so one app cannot exhaust another's
+# allowance. Values fall back to the existing DB_* settings unchanged.
+_mysql_host = os.getenv('GAMING_DB_HOST') or os.getenv('DB_HOST', '193.203.184.99')
+_mysql_port = os.getenv('GAMING_DB_PORT') or os.getenv('DB_PORT', '3306')
+_mysql_name = os.getenv('GAMING_DB_NAME') or os.getenv('DB_NAME', 'u237482260_doctordb')
+_mysql_user = os.getenv('GAMING_DB_USER') or os.getenv('DB_USER', 'u237482260_doctoruser')
+_mysql_pass = os.getenv('GAMING_DB_PASSWORD') or os.getenv('DB_PASSWORD', 'Doctor@DB2026')
 
 # Check if initial process and not running tests so console banner prints cleanly once
 _should_print_banner = (
@@ -171,7 +183,7 @@ elif DB_ENGINE == 'sqlite':
     }
     if _should_print_banner:
         print(f"[database] SQLite database active (db.sqlite3)", flush=True)
-        print(f"🚀 [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
+        print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
 else:
     if _should_print_banner:
         print(f"[database] Connecting to {_mysql_host}:{_mysql_port} / {_mysql_name}...", flush=True)
@@ -189,7 +201,7 @@ else:
                 'PASSWORD': _mysql_pass,
                 'HOST': _mysql_host,
                 'PORT': _mysql_port,
-                'CONN_MAX_AGE': 300,
+                'CONN_MAX_AGE': 600,
                 'CONN_HEALTH_CHECKS': True,
                 'OPTIONS': {
                     'charset': 'utf8mb4',
@@ -198,9 +210,9 @@ else:
             }
         }
         if _should_print_banner:
-            print(f"✅ [database] MySQL connected → {_mysql_host}:{_mysql_port} / {_mysql_name} via Sequelize", flush=True)
-            print(f"✅ [database] All Sequelize models synchronized successfully.", flush=True)
-            print(f"🚀 [backend ready] Port: 8000 | Env: development | Database: {_mysql_name}\n", flush=True)
+            print(f"[OK] [database] MySQL connected -> {_mysql_host}:{_mysql_port} / {_mysql_name} via Sequelize", flush=True)
+            print(f"[OK] [database] All Sequelize models synchronized successfully.", flush=True)
+            print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: {_mysql_name}\n", flush=True)
     else:
         DATABASES = {
             'default': {
@@ -209,9 +221,9 @@ else:
             }
         }
         if _should_print_banner:
-            print(f"⚠️ [database] MySQL unreachable at {_mysql_host}:{_mysql_port} / {_mysql_name} → Falling back to SQLite", flush=True)
-            print(f"✅ [database] SQLite database active (db.sqlite3)", flush=True)
-            print(f"🚀 [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
+            print(f"[WARN] [database] MySQL unreachable at {_mysql_host}:{_mysql_port} / {_mysql_name} -> Falling back to SQLite", flush=True)
+            print(f"[OK] [database] SQLite database active (db.sqlite3)", flush=True)
+            print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
 
 # Password validation
 # https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
@@ -270,6 +282,7 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+    'EXCEPTION_HANDLER': 'core.exceptions.custom_exception_handler',
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',

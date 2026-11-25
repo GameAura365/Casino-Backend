@@ -95,10 +95,18 @@ class DragonTigerBetService:
 
         round_obj = DragonTigerRoundRepository.get_by_id(round_id, lock=True)
         if not round_obj or round_obj.room_id != room.id:
-            raise EntityNotFoundException(message="Specified round does not belong to this room.")
+            active_round = DragonTigerRoundRepository.get_active_round_for_room(room)
+            if active_round:
+                round_obj = active_round
+            else:
+                raise EntityNotFoundException(message="Specified round does not belong to this room.")
 
         if round_obj.status != DragonTigerRoundStatus.BETTING_OPEN:
-            raise ValidationException(message="Betting window for this round is closed.")
+            active_round = DragonTigerRoundRepository.get_active_round_for_room(room)
+            if active_round and active_round.status == DragonTigerRoundStatus.BETTING_OPEN:
+                round_obj = active_round
+            else:
+                raise ValidationException(message="Betting window for this round is closed.")
 
         # Atomic wallet deduction with select_for_update
         wallet, tx = WalletService.debit_coins(

@@ -58,7 +58,40 @@ class DragonTigerSettlementService:
             raise EntityNotFoundException(message=f"Round with ID {round_id} does not belong to room {room_id}.")
 
         if round_obj.status == DragonTigerRoundStatus.COMPLETED:
-            raise ValidationException(message="This round has already been settled.")
+            # Idempotent response: round was already settled, return settled outcome + active next round
+            next_active = DragonTigerRoundRepository.get_or_create_active_round(room)
+            user_bets = list(DragonTigerBetRepository.get_user_bets_for_round(user=user, round_obj=round_obj)) if user else []
+            wallet_balance = 0.0
+            if user:
+                wallet = WalletService.get_or_create_wallet(user)
+                wallet_balance = float(wallet.available_coins)
+            return {
+                "message": "Round was already settled",
+                "round_id": round_obj.id,
+                "round_number": round_obj.round_number,
+                "result": round_obj.result,
+                "dragon_card": round_obj.dragon_card,
+                "tiger_card": round_obj.tiger_card,
+                "sequence_outcome": round_obj.sequence_outcome,
+                "user_bets": [
+                    {
+                        "bet_id": b.id,
+                        "selection": b.selection,
+                        "amount": float(b.amount),
+                        "payout": float(b.payout),
+                        "win_status": b.win_status
+                    }
+                    for b in user_bets
+                ],
+                "total_payout": float(sum(b.payout for b in user_bets)),
+                "wallet_balance": wallet_balance,
+                "next_round": {
+                    "round_id": next_active.id,
+                    "round_number": next_active.round_number,
+                    "status": next_active.status,
+                    "remaining_time": next_active.remaining_time
+                }
+            }
 
         # Determine target sequence outcome: WIN or LOSE
         cursor = room.sequence_index % len(RESULT_SEQUENCE)

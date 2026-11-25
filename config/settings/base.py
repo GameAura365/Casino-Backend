@@ -89,6 +89,7 @@ AUTH_USER_MODEL = 'accounts.User'
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'core.middleware.database_resilience.DatabaseResilienceMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'core.middleware.RequestLoggingMiddleware',
@@ -123,7 +124,7 @@ ASGI_APPLICATION = 'config.asgi.application'
 DB_ENGINE = os.getenv('DB_ENGINE', 'auto').lower()
 
 
-def _can_connect_mysql(host, port, user, password, db, timeout=5.0):
+def _can_connect_mysql(host, port, user, password, db, timeout=4.0):
     try:
         import pymysql
         conn = pymysql.connect(
@@ -134,17 +135,22 @@ def _can_connect_mysql(host, port, user, password, db, timeout=5.0):
             database=db,
             connect_timeout=timeout,
         )
+        # Execute query to verify user has not exceeded max_connections_per_hour
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1;")
         conn.close()
         return True, None
     except Exception as exc:
         return False, str(exc)
 
 
-_mysql_host = os.getenv('DB_HOST', '193.203.184.99')
-_mysql_port = os.getenv('DB_PORT', '3306')
-_mysql_name = os.getenv('DB_NAME', 'u237482260_doctordb')
-_mysql_user = os.getenv('DB_USER', 'u237482260_doctoruser')
-_mysql_pass = os.getenv('DB_PASSWORD', 'Doctor@DB2026')
+# Optional dedicated DB user so a shared-hosting hourly connection quota
+# (MySQL 1226) in one app cannot starve this backend. Blank = use DB_* values.
+_mysql_host = os.getenv('GAMING_DB_HOST') or os.getenv('DB_HOST', '193.203.184.99')
+_mysql_port = os.getenv('GAMING_DB_PORT') or os.getenv('DB_PORT', '3306')
+_mysql_name = os.getenv('GAMING_DB_NAME') or os.getenv('DB_NAME', 'u237482260_doctordb')
+_mysql_user = os.getenv('GAMING_DB_USER') or os.getenv('DB_USER', 'u237482260_doctoruser')
+_mysql_pass = os.getenv('GAMING_DB_PASSWORD') or os.getenv('DB_PASSWORD', 'Doctor@DB2026')
 
 _should_print_banner = (
     os.environ.get('RUN_MAIN') != 'true' and
@@ -185,7 +191,7 @@ else:
                 'PASSWORD': _mysql_pass,
                 'HOST': _mysql_host,
                 'PORT': _mysql_port,
-                'CONN_MAX_AGE': 300,
+                'CONN_MAX_AGE': 600,
                 'CONN_HEALTH_CHECKS': True,
                 'OPTIONS': {
                     'charset': 'utf8mb4',
@@ -194,8 +200,8 @@ else:
             }
         }
         if _should_print_banner:
-            print(f"✅ [database] MySQL connected -> {_mysql_host}:{_mysql_port} / {_mysql_name}", flush=True)
-            print(f"🚀 [backend ready] Port: 8000 | Database: {_mysql_name}\n", flush=True)
+            print(f"[OK] [database] MySQL connected -> {_mysql_host}:{_mysql_port} / {_mysql_name}", flush=True)
+            print(f"[READY] [backend ready] Port: 8000 | Database: {_mysql_name}\n", flush=True)
     else:
         DATABASES = {
             'default': {
@@ -204,7 +210,7 @@ else:
             }
         }
         if _should_print_banner:
-            print(f"⚠️ [database] MySQL unreachable -> Falling back to SQLite", flush=True)
+            print(f"[WARN] [database] MySQL unreachable -> Falling back to SQLite", flush=True)
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
