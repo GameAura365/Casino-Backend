@@ -16,7 +16,7 @@ from apps.users.serializers import (
     UserProfileSerializer,
     UserListSerializer,
 )
-from apps.users.services import AuthService, UserService
+from apps.users.services import AuthService, UserService, GameActivityService
 from apps.users.repositories import UserRepository
 
 
@@ -91,5 +91,30 @@ class SeamlessUserTokenView(APIView):
                 "tokens": tokens,
             },
             message="Seamless token generated successfully",
+        )
+
+
+class UserGameActivityView(APIView):
+    """Retrieves unified game activity, stakes paid, wins, and losses for the authenticated player."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        game_filter = request.query_params.get('game', 'all')
+        status_filter = request.query_params.get('status', 'all')
+        try:
+            limit = min(int(request.query_params.get('limit', 100)), 500)
+        except (TypeError, ValueError):
+            limit = 100
+
+        data = GameActivityService.get_user_game_activity(
+            user=request.user,
+            game_filter=game_filter,
+            status_filter=status_filter,
+            limit=limit,
+        )
+        return standard_response(
+            data=data,
+            message="Game activity and bet history retrieved successfully",
+            status_code=status.HTTP_200_OK,
         )
 

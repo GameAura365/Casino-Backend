@@ -6,6 +6,7 @@ from .user_views import (
     UserProfileView,
     UserChangePasswordView,
     SeamlessUserTokenView,
+    UserGameActivityView,
 )
 from .agent_views import (
     AgentAuthLoginView,
@@ -30,6 +31,7 @@ __all__ = [
     'UserProfileView',
     'UserChangePasswordView',
     'SeamlessUserTokenView',
+    'UserGameActivityView',
     'AgentAuthLoginView',
     'AgentSelfProfileView',
     'AgentAuthChangePasswordView',

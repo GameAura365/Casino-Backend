@@ -8,6 +8,7 @@ from .views import (
     UserProfileView,
     UserChangePasswordView,
     SeamlessUserTokenView,
+    UserGameActivityView,
     AgentAuthLoginView,
     AgentSelfProfileView,
     AgentAuthChangePasswordView,
@@ -31,6 +32,7 @@ urlpatterns = [
     path('profile/', UserProfileView.as_view(), name='user-profile'),
     path('change-password/', UserChangePasswordView.as_view(), name='user-change-password'),
     path('seamless-token/', SeamlessUserTokenView.as_view(), name='user-seamless-token'),
+    path('game-activity/', UserGameActivityView.as_view(), name='user-game-activity'),
 
     # Agent Endpoints
     path('agent/login/', AgentAuthLoginView.as_view(), name='agent-login'),

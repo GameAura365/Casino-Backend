@@ -61,6 +61,7 @@ from apps.agents.views import (
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
 )
+from apps.users.views import UserGameActivityView
 from apps.wallets.views import (
     WalletBalanceView,
     UserCoinPurchaseRequestListCreateView,
@@ -215,6 +216,7 @@ urlpatterns = [
     path('api/user/buy-coins/', UserCoinPurchaseRequestListCreateView.as_view(), name='user-buy-coins-direct'),
     path('api/user/sell-coins/', UserCoinSellingRequestListCreateView.as_view(), name='user-sell-coins-direct'),
     path('api/user/wallet/balance/', WalletBalanceView.as_view(), name='user-wallet-balance-direct'),
+    path('api/user/game-activity/', UserGameActivityView.as_view(), name='user-game-activity-direct'),
 ]
 
 # Static & Media routing in development
