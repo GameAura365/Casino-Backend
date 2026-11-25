@@ -18,3 +18,4 @@ urlpatterns = [
     path('<str:game_id>/status/', GameStatusView.as_view(), name='status-explicit'),
     path('<str:game_id>/result/', GameResultView.as_view(), name='result'),
 ]
+

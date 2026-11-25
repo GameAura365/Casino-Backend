@@ -11,3 +11,4 @@ class AndhraBharGameRoundAdmin(admin.ModelAdmin):
     list_filter = ('selected_side', 'result', 'game_status', 'created_at')
     search_fields = ('game_id', 'user__username', 'user__phone')
     readonly_fields = ('created_at', 'updated_at')
+

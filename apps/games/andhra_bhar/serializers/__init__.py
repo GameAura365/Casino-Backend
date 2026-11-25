@@ -14,3 +14,4 @@ __all__ = [
     'GameResultResponseSerializer',
     'GameHistorySerializer',
 ]
+

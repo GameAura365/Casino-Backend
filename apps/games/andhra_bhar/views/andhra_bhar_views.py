@@ -103,3 +103,4 @@ class GameHistoryView(APIView):
             message="User game history retrieved successfully.",
             status_code=status.HTTP_200_OK
         )
+

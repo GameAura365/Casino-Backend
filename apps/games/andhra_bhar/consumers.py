@@ -69,3 +69,4 @@ class AndhraBharConsumer(AsyncWebsocketConsumer):
     async def game_update_broadcast(self, event):
         """Handler for group broadcasts."""
         await self.send(text_data=json.dumps(event['payload']))
+

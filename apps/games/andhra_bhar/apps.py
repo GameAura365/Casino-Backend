@@ -9,3 +9,4 @@ class AndhraBharConfig(AppConfig):
     name = 'apps.games.andhra_bhar'
     label = 'andhra_bhar'
     verbose_name = 'Andhra Bhar Casino Game'
+

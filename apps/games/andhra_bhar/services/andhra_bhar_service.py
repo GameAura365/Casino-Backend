@@ -279,3 +279,4 @@ class AndhraBharService:
             "bharCards": bhar_cards,
             "walletBalance": float(wallet.available_coins)
         }
+

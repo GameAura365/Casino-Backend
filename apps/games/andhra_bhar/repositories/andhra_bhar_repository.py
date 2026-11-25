@@ -90,3 +90,4 @@ class AndhraBharRepository:
     def get_user_history(cls, user, limit: int = 50):
         """Fetches user game round history."""
         return AndhraBharGameRound.objects.filter(user=user).order_by('-created_at')[:limit]
+

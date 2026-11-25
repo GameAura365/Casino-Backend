@@ -124,3 +124,4 @@ class AndhraBharGameRound(BaseModel):
     def is_expired(self) -> bool:
         """Returns True if the countdown window has reached 0."""
         return self.remaining_time <= 0
+

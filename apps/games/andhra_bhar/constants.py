@@ -31,3 +31,4 @@ MIN_BET_AMOUNT = Decimal('1.00')
 MAX_BET_AMOUNT = Decimal('100000.00')
 
 PAYOUT_MULTIPLIER = Decimal('2.00')  # 1:1 payout (bet 100 -> return 200 on win)
+
