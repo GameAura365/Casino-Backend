@@ -206,3 +206,4 @@ class GameActivityService:
             'summary': summary,
             'activities': clean_records,
         }
+
