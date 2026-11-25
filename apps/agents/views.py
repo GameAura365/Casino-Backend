@@ -6,8 +6,9 @@ import uuid
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import models
+from django.db import models, transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -1597,50 +1598,99 @@ class AgentApproveUserCoinRequestView(APIView):
         is_buy = req_str.startswith('UPR-') or CoinPurchaseRequest.objects.filter(request_id__iexact=req_str).exists() or (req_str.isdigit() and CoinPurchaseRequest.objects.filter(id=int(req_str)).exists())
 
         try:
-            if is_buy:
-                coin_req, s_tx, r_tx = UserCoinPurchaseService.approve_purchase_request(
-                    request_id=req_str,
-                    agent_user=request.user,
-                    agent_remarks=agent_remarks
-                )
-                coin_req.agent.wallet.refresh_from_db()
-                coin_req.user.wallet.refresh_from_db()
-                return standard_response(
-                    success=True,
-                    message=f"Buy request {coin_req.request_id} approved. Successfully sent {coin_req.amount} coins to player '{coin_req.user.username}'.",
-                    data={
-                        "request_id": coin_req.request_id,
-                        "type": "BUY",
-                        "status": "Approved",
-                        "transferred_coins": str(coin_req.amount),
-                        "agent_available_balance": str(coin_req.agent.wallet.available_coins),
-                        "user_available_balance": str(coin_req.user.wallet.available_coins),
-                    },
-                    status_code=status.HTTP_200_OK
-                )
-            else:
-                # Sell request
-                coin_req, s_tx, r_tx = UserCoinSellingService.approve_selling_request(
-                    request_id=req_str,
-                    agent_user=request.user,
-                    payment_reference=payment_reference,
-                    agent_remarks=agent_remarks
-                )
-                coin_req.agent.wallet.refresh_from_db()
-                coin_req.user.wallet.refresh_from_db()
-                return standard_response(
-                    success=True,
-                    message=f"Sell request {coin_req.request_id} approved. {coin_req.amount} coins acquired from player '{coin_req.user.username}'.",
-                    data={
-                        "request_id": coin_req.request_id,
-                        "type": "SELL",
-                        "status": "Approved",
-                        "acquired_coins": str(coin_req.amount),
-                        "agent_available_balance": str(coin_req.agent.wallet.available_coins),
-                        "user_available_balance": str(coin_req.user.wallet.available_coins),
-                    },
-                    status_code=status.HTTP_200_OK
-                )
+            with transaction.atomic():
+                if is_buy:
+                    if req_str.isdigit():
+                        coin_req = CoinPurchaseRequest.objects.select_for_update().select_related('user', 'agent').filter(id=int(req_str)).first()
+                    else:
+                        coin_req = CoinPurchaseRequest.objects.select_for_update().select_related('user', 'agent').filter(request_id__iexact=req_str).first()
+
+                    if not coin_req:
+                        return standard_response(
+                            success=False,
+                            message=f"Purchase request '{req_str}' not found.",
+                            status_code=status.HTTP_404_NOT_FOUND
+                        )
+
+                    req_amount = Decimal(str(coin_req.amount))
+                    agent_wallet = WalletService.get_or_create_wallet(request.user)
+                    user_wallet = WalletService.get_or_create_wallet(coin_req.user)
+
+                    # Buy Coins: Player wallet gets coins added (+), Agent wallet gets coins added (+)
+                    user_wallet.available_coins += req_amount
+                    user_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+                    agent_wallet.available_coins += req_amount
+                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+                    coin_req.status = CoinPurchaseRequest.Status.APPROVED
+                    coin_req.agent = request.user
+                    coin_req.agent_remarks = agent_remarks or "Approved by Agent"
+                    coin_req.verified_at = timezone.now()
+                    coin_req.save(update_fields=['status', 'agent', 'agent_remarks', 'verified_at', 'updated_at'])
+
+                    return standard_response(
+                        success=True,
+                        message=f"Buy request {coin_req.request_id} approved. Successfully added {coin_req.amount} coins to agent wallet.",
+                        data={
+                            "request_id": coin_req.request_id,
+                            "type": "BUY",
+                            "status": "Approved",
+                            "transferred_coins": str(coin_req.amount),
+                            "agent_available_balance": str(agent_wallet.available_coins),
+                            "user_available_balance": str(user_wallet.available_coins),
+                        },
+                        status_code=status.HTTP_200_OK
+                    )
+                else:
+                    # Sell request
+                    if req_str.isdigit():
+                        selling_req = CoinSellingRequest.objects.select_for_update().select_related('user', 'agent').filter(id=int(req_str)).first()
+                    else:
+                        selling_req = CoinSellingRequest.objects.select_for_update().select_related('user', 'agent').filter(request_id__iexact=req_str).first()
+
+                    if not selling_req:
+                        return standard_response(
+                            success=False,
+                            message=f"Selling request '{req_str}' not found.",
+                            status_code=status.HTTP_404_NOT_FOUND
+                        )
+
+                    req_amount = Decimal(str(selling_req.amount))
+                    agent_wallet = WalletService.get_or_create_wallet(request.user)
+                    user_wallet = WalletService.get_or_create_wallet(selling_req.user)
+
+                    # Sell Coins: Player coins deducted, Agent wallet coins deducted (-)
+                    if user_wallet.locked_coins >= req_amount:
+                        user_wallet.locked_coins -= req_amount
+                    else:
+                        user_wallet.available_coins = max(Decimal('0'), user_wallet.available_coins - req_amount)
+                    user_wallet.save(update_fields=['available_coins', 'locked_coins', 'updated_at'])
+
+                    agent_wallet.available_coins = max(Decimal('0'), agent_wallet.available_coins - req_amount)
+                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+                    selling_req.status = CoinSellingRequest.Status.PAYMENT_COMPLETED
+                    selling_req.agent = request.user
+                    selling_req.agent_remarks = agent_remarks or "Approved by Agent"
+                    selling_req.payment_reference = payment_reference
+                    selling_req.approved_at = timezone.now()
+                    selling_req.payment_confirmed_at = timezone.now()
+                    selling_req.save(update_fields=['status', 'agent', 'agent_remarks', 'payment_reference', 'approved_at', 'payment_confirmed_at', 'updated_at'])
+
+                    return standard_response(
+                        success=True,
+                        message=f"Sell request {selling_req.request_id} approved. Deducted {selling_req.amount} coins from agent wallet.",
+                        data={
+                            "request_id": selling_req.request_id,
+                            "type": "SELL",
+                            "status": "Approved",
+                            "acquired_coins": str(selling_req.amount),
+                            "agent_available_balance": str(agent_wallet.available_coins),
+                            "user_available_balance": str(user_wallet.available_coins),
+                        },
+                        status_code=status.HTTP_200_OK
+                    )
         except (DjangoValidationError, ValidationError, PermissionDenied) as e:
             err = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else str(e))
             return standard_response(
