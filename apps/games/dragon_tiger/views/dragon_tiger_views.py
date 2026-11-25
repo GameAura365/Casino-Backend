@@ -1,0 +1,210 @@
+"""
+Dragon Tiger API Views.
+Strictly handles HTTP request parsing, authentication enforcement,
+delegation to Service Layer, and standardized JSON response returning.
+No database queries or business rules reside here.
+"""
+from rest_framework import status
+from rest_framework.views import APIView
+from rest_framework.permissions import IsAuthenticated
+from core.utils.responses import standard_response
+from core.exceptions import EntityNotFoundException, ValidationException, InsufficientBalanceException
+from apps.games.dragon_tiger.serializers import (
+    EnterRoomRequestSerializer,
+    PlaceBetRequestSerializer,
+    ConfirmBetRequestSerializer,
+    DealRequestSerializer,
+    BetHistorySerializer,
+)
+from apps.games.dragon_tiger.services import (
+    DragonTigerRoomService,
+    DragonTigerBetService,
+    DragonTigerSettlementService,
+)
+from apps.games.dragon_tiger.repositories import (
+    DragonTigerRoundRepository,
+    DragonTigerBetRepository,
+)
+
+
+class DragonTigerEnterRoomView(APIView):
+    """
+    POST /api/v1/dragon-tiger/enter-room/
+    User enters room; returns current betting window, room parameters, and active round.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = EnterRoomRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerRoomService.enter_room(
+            user=request.user,
+            room_id=serializer.validated_data.get('room_id')
+        )
+        return standard_response(
+            data=data,
+            message="Entered Dragon Tiger room successfully.",
+            status_code=status.HTTP_200_OK
+        )
+
+
+class DragonTigerPlaceBetView(APIView):
+    """
+    POST /api/v1/dragon-tiger/place-bet/
+    Validates bet parameters and returns confirmation preview.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = PlaceBetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerBetService.place_bet(
+            user=request.user,
+            room_id=serializer.validated_data['room_id'],
+            round_id=serializer.validated_data['round_id'],
+            selection=serializer.validated_data['selection'],
+            bet_amount=serializer.validated_data['bet_amount']
+        )
+        return standard_response(
+            data=data,
+            message="Bet validated. Ready for confirmation.",
+            status_code=status.HTTP_200_OK
+        )
+
+
+class DragonTigerConfirmBetView(APIView):
+    """
+    POST /api/v1/dragon-tiger/confirm-bet/
+    Atomically debits wallet and places the live bet.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ConfirmBetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerBetService.confirm_bet(
+            user=request.user,
+            room_id=serializer.validated_data['room_id'],
+            round_id=serializer.validated_data['round_id'],
+            selection=serializer.validated_data['selection'],
+            bet_amount=serializer.validated_data['bet_amount']
+        )
+        return standard_response(
+            data=data,
+            message="Bet confirmed successfully.",
+            status_code=status.HTTP_201_CREATED
+        )
+
+
+class DragonTigerDealView(APIView):
+    """
+    POST /api/v1/dragon-tiger/deal/
+    Triggers card deal, round settlement, payout calculation, and wallet credit.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = DealRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerSettlementService.settle_round(
+            room_id=serializer.validated_data['room_id'],
+            round_id=serializer.validated_data['round_id'],
+            user=request.user
+        )
+        return standard_response(
+            data=data,
+            message="Round deal and settlement completed.",
+            status_code=status.HTTP_200_OK
+        )
+
+
+class DragonTigerResultView(APIView):
+    """
+    GET /api/v1/dragon-tiger/result/<int:round_id>/
+    Fetches round outcome, dealt cards, and player bets for the specified round.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, round_id: int):
+        round_obj = DragonTigerRoundRepository.get_by_id(round_id)
+        if not round_obj:
+            raise EntityNotFoundException(message=f"Round #{round_id} not found.")
+
+        bets = DragonTigerBetRepository.get_user_bets_for_round(user=request.user, round_obj=round_obj)
+        bets_data = [
+            {
+                "bet_id": b.id,
+                "selection": b.selection,
+                "amount": float(b.amount),
+                "payout": float(b.payout),
+                "win_status": b.win_status
+            }
+            for b in bets
+        ]
+
+        data = {
+            "round_id": round_obj.id,
+            "round_number": round_obj.round_number,
+            "room_id": round_obj.room_id,
+            "status": round_obj.status,
+            "result": round_obj.result,
+            "dragon_card": round_obj.dragon_card,
+            "tiger_card": round_obj.tiger_card,
+            "sequence_outcome": round_obj.sequence_outcome,
+            "started_at": round_obj.started_at,
+            "completed_at": round_obj.completed_at,
+            "user_bets": bets_data
+        }
+        return standard_response(
+            data=data,
+            message="Round result retrieved.",
+            status_code=status.HTTP_200_OK
+        )
+
+
+class DragonTigerHistoryView(APIView):
+    """
+    GET /api/v1/dragon-tiger/history/
+    Retrieves user's bet history across Dragon Tiger rounds.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        bets = DragonTigerBetRepository.get_user_history(user=request.user, limit=50)
+        serializer = BetHistorySerializer(bets, many=True)
+        return standard_response(
+            data={"history": serializer.data, "count": len(serializer.data)},
+            message="User Dragon Tiger history retrieved.",
+            status_code=status.HTTP_200_OK
+        )
+
+
+class DragonTigerLeaderboardView(APIView):
+    """
+    GET /api/v1/dragon-tiger/leaderboard/
+    Retrieves top winning players in Dragon Tiger.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        winners = DragonTigerBetRepository.get_top_winners(limit=10)
+        formatted = [
+            {
+                "rank": idx + 1,
+                "user_id": w["user__id"],
+                "username": w["user__username"],
+                "total_winnings": float(w["total_winnings"] or 0),
+                "total_bets": w["total_bets"]
+            }
+            for idx, w in enumerate(winners)
+        ]
+        return standard_response(
+            data={"leaderboard": formatted},
+            message="Dragon Tiger leaderboard retrieved.",
+            status_code=status.HTTP_200_OK
+        )
+

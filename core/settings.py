@@ -66,15 +66,20 @@ except ImportError:
     pass
 
 LOCAL_APPS = [
+    # Legacy Core (Hosts underlying MySQL tables & Auth user model)
     'apps.accounts',
     'apps.agents',
     'apps.wallets',
     'apps.transactions',
-    'apps.games',
     'apps.rooms',
     'apps.game_sessions',
+    # Domain Architecture Core
+    'apps.users',
+    'apps.wallet',
+    'apps.games',
+    'apps.games.dragon_tiger',
+    'apps.matches',
     'apps.notifications',
-    'apps.payments',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -93,7 +98,7 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-ROOT_URLCONF = 'core.urls'
+ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
     {

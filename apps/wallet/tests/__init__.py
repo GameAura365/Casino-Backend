@@ -1,0 +1,4 @@
+"""
+Wallet Domain Tests Package.
+"""
+

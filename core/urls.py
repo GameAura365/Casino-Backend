@@ -117,6 +117,10 @@ urlpatterns = [
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('api/auth/token/verify/', TokenVerifyView.as_view(), name='token_verify'),
 
+    # API Versioning (v1 and v2)
+    path('api/v1/', include('config.api_v1_urls', namespace='v1')),
+    path('api/v2/', include('config.api_v2_urls', namespace='v2')),
+
     # Domain Specific App Routes
     path('api/accounts/', include('apps.accounts.urls', namespace='accounts')),
     path('api/agents/', include('apps.agents.urls', namespace='agents')),

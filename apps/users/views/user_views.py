@@ -1,0 +1,95 @@
+"""
+User Domain Views.
+Thin controller layer handling requests and responses for player accounts.
+"""
+from rest_framework import status
+from rest_framework.views import APIView
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+
+from core.utils import standard_response
+from core.constants import Role
+from core.permissions import IsUserRole
+from apps.users.serializers import (
+    LoginSerializer,
+    ChangePasswordSerializer,
+    UserProfileSerializer,
+    UserListSerializer,
+)
+from apps.users.services import AuthService, UserService
+from apps.users.repositories import UserRepository
+
+
+class UserLoginView(APIView):
+    """User / Player login endpoint returning JWT tokens."""
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        user, tokens = AuthService.authenticate_credentials(
+            username_or_phone=serializer.validated_data['username'],
+            password=serializer.validated_data['password'],
+            required_role=Role.USER,
+        )
+
+        return standard_response(
+            data={
+                "user": UserProfileSerializer(user).data,
+                "tokens": tokens,
+                "must_change_password": user.must_change_password,
+            },
+            message="Login successful",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class UserProfileView(APIView):
+    """Retrieves and updates authenticated player profile."""
+    permission_classes = [IsAuthenticated, IsUserRole]
+
+    def get(self, request):
+        serializer = UserProfileSerializer(request.user)
+        return standard_response(data=serializer.data, message="Profile retrieved successfully")
+
+    def put(self, request):
+        serializer = UserProfileSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        user = UserRepository.update_user(request.user, **serializer.validated_data)
+        return standard_response(data=UserProfileSerializer(user).data, message="Profile updated successfully")
+
+
+class UserChangePasswordView(APIView):
+    """Changes player password and clears must_change_password flag."""
+    permission_classes = [IsAuthenticated, IsUserRole]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        UserService.change_password(
+            user=request.user,
+            old_password=serializer.validated_data['old_password'],
+            new_password=serializer.validated_data['new_password'],
+        )
+
+        return standard_response(data=None, message="Password updated successfully")
+
+
+class SeamlessUserTokenView(APIView):
+    """Generates seamless session tokens for player portal integrations."""
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        identifier = request.data.get('username') or request.data.get('user_id') or request.data.get('phone')
+        user, tokens = AuthService.generate_seamless_token(identifier, expected_role=Role.USER)
+
+        return standard_response(
+            data={
+                "user": UserProfileSerializer(user).data,
+                "tokens": tokens,
+            },
+            message="Seamless token generated successfully",
+        )
+
