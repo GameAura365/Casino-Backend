@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 
 from .models import AgentProfile, AgentCoinRequest, AgentPasswordResetRequest, AgentSession
 from .services import AgentService, AgentCoinPurchaseService
-from apps.wallets.models import CoinPurchaseRequest, CoinSellingRequest, Wallet
+from apps.wallets.models import CoinPurchaseRequest, CoinSellingRequest, Wallet, WalletTransaction
 from apps.wallets.services import WalletService, UserCoinPurchaseService, UserCoinSellingService
 from .serializers import (
     AdminCreateAgentSerializer,
@@ -1487,41 +1487,8 @@ class AgentUserCoinRequestsView(APIView):
 
         results = []
 
-        # 1. Fetch Buy Requests (CoinPurchaseRequest)
+        # 1. Fetch User Sell Requests (shown in Agent Panel as "BUY" requests)
         if type_filter in ('ALL', 'BUY'):
-            if request.user.is_admin_role:
-                buy_qs = CoinPurchaseRequest.objects.all().select_related('user', 'user__user_profile')
-            else:
-                buy_qs = CoinPurchaseRequest.objects.filter(
-                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
-                ).select_related('user', 'user__user_profile').distinct()
-            if status_filter != 'all':
-                buy_qs = buy_qs.filter(status__iexact=status_filter)
-            for req in buy_qs.order_by('-created_at')[:200]:
-                u = req.user
-                if search and (search not in u.username.lower() and search not in (u.name or '').lower() and search not in (u.phone or '')):
-                    continue
-                results.append({
-                    "id": req.request_id,
-                    "db_id": req.id,
-                    "type": "BUY",
-                    "request_type": "BUY",
-                    "userId": str(u.id),
-                    "userName": u.name or u.username,
-                    "userUsername": u.username,
-                    "userMobile": u.phone or "",
-                    "amount": float(req.amount),
-                    "status": "Pending" if req.status == CoinPurchaseRequest.Status.PENDING else ("Approved" if req.status == CoinPurchaseRequest.Status.APPROVED else "Rejected"),
-                    "requestedAt": req.created_at.isoformat(),
-                    "paymentMode": req.payment_mode or "UPI",
-                    "paymentReference": req.payment_reference or "",
-                    "note": req.user_notes or "",
-                    "agentRemarks": req.agent_remarks or "",
-                    "resolvedAt": req.verified_at.isoformat() if req.verified_at else None
-                })
-
-        # 2. Fetch Sell Requests (CoinSellingRequest)
-        if type_filter in ('ALL', 'SELL'):
             if request.user.is_admin_role:
                 sell_qs = CoinSellingRequest.objects.all().select_related('user', 'user__user_profile')
             else:
@@ -1541,8 +1508,9 @@ class AgentUserCoinRequestsView(APIView):
                 results.append({
                     "id": req.request_id,
                     "db_id": req.id,
-                    "type": "SELL",
-                    "request_type": "SELL",
+                    "type": "BUY",  # In agent panel, user selling coins is an agent BUY request
+                    "request_type": "BUY",
+                    "user_action": "SELL",
                     "userId": str(u.id),
                     "userName": u.name or u.username,
                     "userUsername": u.username,
@@ -1563,6 +1531,40 @@ class AgentUserCoinRequestsView(APIView):
                         "bank_name": req.bank_name
                     },
                     "resolvedAt": (req.approved_at or req.rejected_at or req.payment_confirmed_at).isoformat() if (req.approved_at or req.rejected_at or req.payment_confirmed_at) else None
+                })
+
+        # 2. Fetch User Buy Requests (shown in Agent Panel as "SELL" requests)
+        if type_filter in ('ALL', 'SELL'):
+            if request.user.is_admin_role:
+                buy_qs = CoinPurchaseRequest.objects.all().select_related('user', 'user__user_profile')
+            else:
+                buy_qs = CoinPurchaseRequest.objects.filter(
+                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
+                ).select_related('user', 'user__user_profile').distinct()
+            if status_filter != 'all':
+                buy_qs = buy_qs.filter(status__iexact=status_filter)
+            for req in buy_qs.order_by('-created_at')[:200]:
+                u = req.user
+                if search and (search not in u.username.lower() and search not in (u.name or '').lower() and search not in (u.phone or '')):
+                    continue
+                results.append({
+                    "id": req.request_id,
+                    "db_id": req.id,
+                    "type": "SELL",  # In agent panel, user buying coins is an agent SELL request
+                    "request_type": "SELL",
+                    "user_action": "BUY",
+                    "userId": str(u.id),
+                    "userName": u.name or u.username,
+                    "userUsername": u.username,
+                    "userMobile": u.phone or "",
+                    "amount": float(req.amount),
+                    "status": "Pending" if req.status == CoinPurchaseRequest.Status.PENDING else ("Approved" if req.status == CoinPurchaseRequest.Status.APPROVED else "Rejected"),
+                    "requestedAt": req.created_at.isoformat(),
+                    "paymentMode": req.payment_mode or "UPI",
+                    "paymentReference": req.payment_reference or "",
+                    "note": req.user_notes or "",
+                    "agentRemarks": req.agent_remarks or "",
+                    "resolvedAt": req.verified_at.isoformat() if req.verified_at else None
                 })
 
         # Sort newest first
@@ -1616,12 +1618,52 @@ class AgentApproveUserCoinRequestView(APIView):
                     agent_wallet = WalletService.get_or_create_wallet(request.user)
                     user_wallet = WalletService.get_or_create_wallet(coin_req.user)
 
-                    # Buy Coins: Player wallet gets coins added (+), Agent wallet gets coins added (+)
+                    # Player buying coins -> Agent is SELLING coins:
+                    # Agent wallet MUST have sufficient coins to deduct (-), and Player wallet gets coins added (+)
+                    if agent_wallet.available_coins < req_amount:
+                        return standard_response(
+                            success=False,
+                            message=f"Insufficient wallet balance. You have {agent_wallet.available_coins} coins, but this request requires {req_amount} coins.",
+                            status_code=status.HTTP_400_BAD_REQUEST
+                        )
+
+                    agent_avail_before = agent_wallet.available_coins
+                    agent_wallet.available_coins -= req_amount
+                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+                    user_avail_before = user_wallet.available_coins
                     user_wallet.available_coins += req_amount
                     user_wallet.save(update_fields=['available_coins', 'updated_at'])
 
-                    agent_wallet.available_coins += req_amount
-                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+                    # Double-entry ledger audit records
+                    WalletTransaction.objects.create(
+                        wallet=agent_wallet,
+                        user=request.user,
+                        transaction_type=WalletTransaction.TransactionType.DEBIT,
+                        category=WalletTransaction.Category.AGENT_TRANSFER,
+                        amount=req_amount,
+                        available_balance_before=agent_avail_before,
+                        available_balance_after=agent_wallet.available_coins,
+                        locked_balance_before=agent_wallet.locked_coins,
+                        locked_balance_after=agent_wallet.locked_coins,
+                        description=f"Coin Transfer to player {coin_req.user.username} ({coin_req.request_id})" + (f": {agent_remarks}" if agent_remarks else ""),
+                        reference_id=coin_req.request_id,
+                        performed_by=request.user
+                    )
+                    WalletTransaction.objects.create(
+                        wallet=user_wallet,
+                        user=coin_req.user,
+                        transaction_type=WalletTransaction.TransactionType.CREDIT,
+                        category=WalletTransaction.Category.DEPOSIT,
+                        amount=req_amount,
+                        available_balance_before=user_avail_before,
+                        available_balance_after=user_wallet.available_coins,
+                        locked_balance_before=user_wallet.locked_coins,
+                        locked_balance_after=user_wallet.locked_coins,
+                        description=f"Coin Purchase from agent {request.user.username} ({coin_req.request_id})",
+                        reference_id=coin_req.request_id,
+                        performed_by=request.user
+                    )
 
                     coin_req.status = CoinPurchaseRequest.Status.APPROVED
                     coin_req.agent = request.user
@@ -1631,10 +1673,10 @@ class AgentApproveUserCoinRequestView(APIView):
 
                     return standard_response(
                         success=True,
-                        message=f"Buy request {coin_req.request_id} approved. Successfully added {coin_req.amount} coins to agent wallet.",
+                        message=f"Sell request {coin_req.request_id} approved. Successfully deducted {coin_req.amount} coins from agent wallet and transferred to player.",
                         data={
                             "request_id": coin_req.request_id,
-                            "type": "BUY",
+                            "type": "SELL",
                             "status": "Approved",
                             "transferred_coins": str(coin_req.amount),
                             "agent_available_balance": str(agent_wallet.available_coins),
@@ -1643,7 +1685,7 @@ class AgentApproveUserCoinRequestView(APIView):
                         status_code=status.HTTP_200_OK
                     )
                 else:
-                    # Sell request
+                    # Sell request (Player selling coins -> Agent is BUYING coins)
                     if req_str.isdigit():
                         selling_req = CoinSellingRequest.objects.select_for_update().select_related('user', 'agent').filter(id=int(req_str)).first()
                     else:
@@ -1660,15 +1702,49 @@ class AgentApproveUserCoinRequestView(APIView):
                     agent_wallet = WalletService.get_or_create_wallet(request.user)
                     user_wallet = WalletService.get_or_create_wallet(selling_req.user)
 
-                    # Sell Coins: Player coins deducted, Agent wallet coins deducted (-)
+                    # Player selling coins -> Agent BUYING coins:
+                    # Deduct player coins (locked or available) and ADD (+) coins to agent wallet
+                    user_avail_before = user_wallet.available_coins
+                    user_lock_before = user_wallet.locked_coins
                     if user_wallet.locked_coins >= req_amount:
                         user_wallet.locked_coins -= req_amount
                     else:
                         user_wallet.available_coins = max(Decimal('0'), user_wallet.available_coins - req_amount)
                     user_wallet.save(update_fields=['available_coins', 'locked_coins', 'updated_at'])
 
-                    agent_wallet.available_coins = max(Decimal('0'), agent_wallet.available_coins - req_amount)
+                    agent_avail_before = agent_wallet.available_coins
+                    agent_wallet.available_coins += req_amount
                     agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+                    # Double-entry ledger audit records
+                    WalletTransaction.objects.create(
+                        wallet=user_wallet,
+                        user=selling_req.user,
+                        transaction_type=WalletTransaction.TransactionType.DEBIT,
+                        category=WalletTransaction.Category.WITHDRAWAL,
+                        amount=req_amount,
+                        available_balance_before=user_avail_before,
+                        available_balance_after=user_wallet.available_coins,
+                        locked_balance_before=user_lock_before,
+                        locked_balance_after=user_wallet.locked_coins,
+                        description=f"Coin Sale payout from agent {request.user.username} ({selling_req.request_id})",
+                        reference_id=selling_req.request_id,
+                        performed_by=request.user
+                    )
+                    WalletTransaction.objects.create(
+                        wallet=agent_wallet,
+                        user=request.user,
+                        transaction_type=WalletTransaction.TransactionType.CREDIT,
+                        category=WalletTransaction.Category.AGENT_TRANSFER,
+                        amount=req_amount,
+                        available_balance_before=agent_avail_before,
+                        available_balance_after=agent_wallet.available_coins,
+                        locked_balance_before=agent_wallet.locked_coins,
+                        locked_balance_after=agent_wallet.locked_coins,
+                        description=f"Acquired coins from player {selling_req.user.username} ({selling_req.request_id})" + (f": {agent_remarks}" if agent_remarks else ""),
+                        reference_id=selling_req.request_id,
+                        performed_by=request.user
+                    )
 
                     selling_req.status = CoinSellingRequest.Status.PAYMENT_COMPLETED
                     selling_req.agent = request.user
@@ -1680,10 +1756,10 @@ class AgentApproveUserCoinRequestView(APIView):
 
                     return standard_response(
                         success=True,
-                        message=f"Sell request {selling_req.request_id} approved. Deducted {selling_req.amount} coins from agent wallet.",
+                        message=f"Buy request {selling_req.request_id} approved. Successfully added {selling_req.amount} coins to agent wallet.",
                         data={
                             "request_id": selling_req.request_id,
-                            "type": "SELL",
+                            "type": "BUY",
                             "status": "Approved",
                             "acquired_coins": str(selling_req.amount),
                             "agent_available_balance": str(agent_wallet.available_coins),
