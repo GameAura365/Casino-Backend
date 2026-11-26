@@ -1,6 +1,6 @@
 # Agent-Managed User Credentials System Backend
 
-A robust, production-ready backend built with **Python**, **Django**, **Django REST Framework (DRF)**, **Django Channels**, and **MySQL**.
+A robust, production-ready backend built with **Python**, **Django**, **Django REST Framework (DRF)**, **Django Channels**, and a dedicated local **MySQL** instance.
 
 This system implements an **Agent-Managed User Credentials Flow** where agents onboard end-users, generate temporary passwords, enforce mandatory first-login password changes via a custom security gate (`MustChangePasswordGate`), process public password reset requests, deliver instant real-time notifications over WebSockets, and manage user statuses.
 
@@ -67,7 +67,7 @@ This system implements an **Agent-Managed User Credentials Flow** where agents o
 
 - **Framework**: Django 5.x & Django REST Framework (DRF) 3.15+
 - **Authentication**: `djangorestframework-simplejwt` (Role-embedded JWT claims)
-- **Database**: MySQL (`mysqlclient` / pure-Python `PyMySQL` with fallback)
+- **Database**: Dedicated local MySQL (`127.0.0.1:3307`, database `gaming_db`)
 - **Environment**: `python-decouple` / `python-dotenv`
 - **Throttling & Security**: DRF ScopedRateThrottle & `django-ratelimit`
 - **Real-Time WebSockets**: `daphne`, `channels`, and `channels-redis`
@@ -79,7 +79,7 @@ This system implements an **Agent-Managed User Credentials Flow** where agents o
 
 ### 1. Prerequisites
 - Python 3.11 or 3.12
-- MySQL Server (Local or Remote)
+- Local MySQL server on port 3307 (config: `C:\gaming\mysql-gaming.ini`, data: `C:\gaming\mysql-data`)
 
 ### 2. Virtual Environment Setup
 ```powershell
@@ -98,18 +98,17 @@ pip install -r requirements.txt
 ```
 
 ### 4. Configure Environment Variables
-Copy `.env.example` to `.env` and fill in your database credentials:
+Copy `.env.example` to `.env`. The backend uses a dedicated local MySQL instance; no doctor-platform credentials or remote host are used:
 ```env
 SECRET_KEY=your-django-secret-key-here
 DEBUG=False
-ALLOWED_HOSTS=127.0.0.1,localhost,193.203.184.99
+ALLOWED_HOSTS=127.0.0.1,localhost
 
-DB_ENGINE=mysql
-DB_NAME=u237482260_doctordb
-DB_USER=u237482260_doctordb
-DB_PASSWORD=your_password
-DB_HOST=193.203.184.99
-DB_PORT=3306
+GAMING_DB_HOST=127.0.0.1
+GAMING_DB_PORT=3307
+GAMING_DB_NAME=gaming_db
+GAMING_DB_USER=gaming_user
+GAMING_DB_PASSWORD=your_local_mysql_password
 
 JWT_SECRET_KEY=your-jwt-secret-key-here
 ```

@@ -1389,7 +1389,7 @@ def get_game_slug_and_route(game_title_or_slug: str):
 
 def ensure_default_games():
     """
-    Guarantees standard playable games exist in MySQL so room creation never fails.
+    Guarantees standard playable games exist in the local SQLite database so room creation never fails.
     """
     import random
     game_configs = [

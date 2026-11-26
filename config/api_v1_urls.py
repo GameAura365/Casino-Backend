@@ -22,6 +22,12 @@ urlpatterns = [
     # Andhra Bhar Casino Game
     path('andhra-bhar/', include('apps.games.andhra_bhar.urls', namespace='andhra-bhar')),
 
+    # Lucky 7 Dice Game
+    path('lucky-7/', include('apps.games.lucky_7.urls', namespace='lucky-7')),
+
+    # Enterprise Teen Patti Game
+    path('teenpatti/', include('apps.games.teenpatti.urls', namespace='teenpatti')),
+
     # Match Rooms & Gameplay Sessions
     path('matches/', include('apps.matches.urls', namespace='matches')),
 

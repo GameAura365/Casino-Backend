@@ -1,7 +1,7 @@
 """
 apps/accounts/seeder.py
 Ensures essential platform accounts (Admin, Agent, User) are seeded with verified
-credentials and wallets, whether running against MySQL or local SQLite fallback.
+credentials and wallets in the local SQLite database.
 """
 from decimal import Decimal
 import logging

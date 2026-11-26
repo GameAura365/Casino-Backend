@@ -242,18 +242,24 @@ class AndhraBharService:
 
         # Calculate win/loss
         is_win = (game_round.selected_side == winning_side)
-        payout_amount = (game_round.bet_amount * PAYOUT_MULTIPLIER) if is_win else Decimal('0.00')
+        gross_payout = (game_round.bet_amount * PAYOUT_MULTIPLIER) if is_win else Decimal('0.00')
+        payout_amount = Decimal('0.00')
+        commission_amount = Decimal('0.00')
 
-        # Atomically credit wallet if win
+        # Atomically credit wallet if win (deducting managing agent commission)
         wallet = WalletService.get_or_create_wallet(game_round.user)
-        if is_win and payout_amount > Decimal('0.00'):
-            wallet, tx = WalletService.credit_coins(
+        if is_win and gross_payout > Decimal('0.00'):
+            from apps.agents.commission_service import AgentCommissionService
+            dist = AgentCommissionService.distribute_win_with_commission(
                 user=game_round.user,
-                amount=payout_amount,
-                category=WalletTransaction.Category.GAME_WIN,
+                gross_payout=gross_payout,
                 reference_id=f"AB-WIN-{game_round.game_id}",
-                description=f"Andhra Bhar Win Payout on {game_round.selected_side} (Game #{game_round.game_id})"
+                description=f"Andhra Bhar Win Payout on {game_round.selected_side} (Game #{game_round.game_id})",
+                category=WalletTransaction.Category.GAME_WIN,
             )
+            payout_amount = dist['net_user_payout']
+            commission_amount = dist['commission_amount']
+            wallet = dist['user_wallet']
 
         # Complete round in database
         AndhraBharRepository.complete_game(
@@ -272,6 +278,8 @@ class AndhraBharService:
             "status": "WIN" if is_win else "LOSS",
             "betAmount": float(game_round.bet_amount),
             "winAmount": float(payout_amount),
+            "grossPayout": float(gross_payout),
+            "commissionDeducted": float(commission_amount),
             "winningSide": winning_side,
             "jokerCard": joker,
             "winningCard": winning_card,

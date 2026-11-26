@@ -66,7 +66,7 @@ except ImportError:
     pass
 
 LOCAL_APPS = [
-    # Legacy Core (Hosts underlying MySQL tables & Auth user model)
+    # Legacy Core (accounts/auth domain models on local SQLite)
     'apps.accounts',
     'apps.agents',
     'apps.wallets',
@@ -90,7 +90,6 @@ AUTH_USER_MODEL = 'accounts.User'
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # Must be loaded as high as possible
     'django.middleware.security.SecurityMiddleware',
-    'core.middleware.database_resilience.DatabaseResilienceMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -120,110 +119,37 @@ TEMPLATES = [
 WSGI_APPLICATION = 'core.wsgi.application'
 ASGI_APPLICATION = 'core.asgi.application'
 
-# Database Configuration (Smart Auto-Detection: MySQL when running, SQLite fallback)
-# https://docs.djangoproject.com/en/5.1/ref/settings/#databases
-DB_ENGINE = os.getenv('DB_ENGINE', 'auto').lower()
+# Database Configuration: dedicated local MySQL instance only.
+# Credentials come from GAMING_DB_* in .env. The doctor-platform DB_* values and
+# the shared remote MySQL host are never read or used.
+DB_HOST = os.getenv('GAMING_DB_HOST', '127.0.0.1')
+DB_PORT = os.getenv('GAMING_DB_PORT', '3307')
+DB_NAME = os.getenv('GAMING_DB_NAME', 'gaming_db')
+DB_USER = os.getenv('GAMING_DB_USER', 'gaming_user')
+DB_PASSWORD = os.getenv('GAMING_DB_PASSWORD', '')
 
-def _can_connect_mysql(host, port, user, password, db, timeout=5.0):
-    try:
-        import pymysql
-        conn = pymysql.connect(
-            host=host,
-            port=int(port),
-            user=user,
-            password=password,
-            database=db,
-            connect_timeout=timeout,
-        )
-        try:
-            # A TCP connect alone does not reveal quota errors such as MySQL
-            # 1226 (max_connections_per_hour). Run a real query so we fall back
-            # cleanly instead of starting with a broken MySQL configuration.
-            with conn.cursor() as cur:
-                cur.execute('SELECT 1')
-        finally:
-            conn.close()
-        return True, None
-    except Exception as exc:
-        return False, str(exc)
-
-# Shared-hosting MySQL accounts often have a per-hour connection quota. If this
-# backend shares its DB user with the other apps, raise that quota or set
-# dedicated credentials here (in .env) so one app cannot exhaust another's
-# allowance. Values fall back to the existing DB_* settings unchanged.
-_mysql_host = os.getenv('GAMING_DB_HOST') or os.getenv('DB_HOST', '193.203.184.99')
-_mysql_port = os.getenv('GAMING_DB_PORT') or os.getenv('DB_PORT', '3306')
-_mysql_name = os.getenv('GAMING_DB_NAME') or os.getenv('DB_NAME', 'u237482260_doctordb')
-_mysql_user = os.getenv('GAMING_DB_USER') or os.getenv('DB_USER', 'u237482260_doctoruser')
-_mysql_pass = os.getenv('GAMING_DB_PASSWORD') or os.getenv('DB_PASSWORD', 'Doctor@DB2026')
-
-# Check if initial process and not running tests so console banner prints cleanly once
-_should_print_banner = (
-    os.environ.get('RUN_MAIN') != 'true' and
-    'test' not in sys.argv
-)
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.mysql',
+        'NAME': DB_NAME,
+        'USER': DB_USER,
+        'PASSWORD': DB_PASSWORD,
+        'HOST': DB_HOST,
+        'PORT': DB_PORT,
+        'CONN_MAX_AGE': 600,
+        'CONN_HEALTH_CHECKS': True,
+        'OPTIONS': {'charset': 'utf8mb4'},
+        'TEST': {'CHARSET': 'utf8mb4', 'COLLATION': 'utf8mb4_unicode_ci'},
+    }
+}
 
 if 'test' in sys.argv:
-    # Test suite in-memory DB and fast password hasher
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': ':memory:',
-        }
-    }
+    # Fast password hashing for the test database.
     PASSWORD_HASHERS = [
         'django.contrib.auth.hashers.MD5PasswordHasher',
     ]
-elif DB_ENGINE == 'sqlite':
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
-    if _should_print_banner:
-        print(f"[database] SQLite database active (db.sqlite3)", flush=True)
-        print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
-else:
-    if _should_print_banner:
-        print(f"[database] Connecting to {_mysql_host}:{_mysql_port} / {_mysql_name}...", flush=True)
-
-    _mysql_ok, _mysql_err = _can_connect_mysql(
-        _mysql_host, _mysql_port, _mysql_user, _mysql_pass, _mysql_name, timeout=5.0
-    )
-
-    if _mysql_ok:
-        DATABASES = {
-            'default': {
-                'ENGINE': 'django.db.backends.mysql',
-                'NAME': _mysql_name,
-                'USER': _mysql_user,
-                'PASSWORD': _mysql_pass,
-                'HOST': _mysql_host,
-                'PORT': _mysql_port,
-                'CONN_MAX_AGE': 600,
-                'CONN_HEALTH_CHECKS': True,
-                'OPTIONS': {
-                    'charset': 'utf8mb4',
-                    'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
-                },
-            }
-        }
-        if _should_print_banner:
-            print(f"[OK] [database] MySQL connected -> {_mysql_host}:{_mysql_port} / {_mysql_name} via Sequelize", flush=True)
-            print(f"[OK] [database] All Sequelize models synchronized successfully.", flush=True)
-            print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: {_mysql_name}\n", flush=True)
-    else:
-        DATABASES = {
-            'default': {
-                'ENGINE': 'django.db.backends.sqlite3',
-                'NAME': BASE_DIR / 'db.sqlite3',
-            }
-        }
-        if _should_print_banner:
-            print(f"[WARN] [database] MySQL unreachable at {_mysql_host}:{_mysql_port} / {_mysql_name} -> Falling back to SQLite", flush=True)
-            print(f"[OK] [database] SQLite database active (db.sqlite3)", flush=True)
-            print(f"[READY] [backend ready] Port: 8000 | Env: development | Database: db.sqlite3\n", flush=True)
+elif os.environ.get('RUN_MAIN') != 'true':
+    print(f"[database] Local MySQL active ({DB_HOST}:{DB_PORT} / {DB_NAME})\n", flush=True)
 
 # Password validation
 # https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
@@ -291,6 +217,7 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'anon': '500/day',
         'user': '2000/day',
+        'wallet_balance': '120/minute',
         'login': '30/minute',
         'user_login': '30/minute',
         'agent_login': '30/minute',

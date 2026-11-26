@@ -10,6 +10,7 @@ from django.db import transaction
 from core.exceptions import ValidationException, EntityNotFoundException
 from apps.wallet.services.wallet_service import WalletService
 from apps.wallets.models import WalletTransaction
+from apps.agents.commission_service import AgentCommissionService
 from apps.games.dragon_tiger.repositories import (
     DragonTigerRoomRepository,
     DragonTigerRoundRepository,
@@ -120,22 +121,24 @@ class DragonTigerSettlementService:
         for bet in bets:
             if bet.selection == winning_selection:
                 multiplier = PAYOUT_MULTIPLIERS.get(bet.selection, Decimal('2.00'))
-                payout = bet.amount * multiplier
+                gross_payout = bet.amount * multiplier
+
+                # Deduct managing agent's commission from winning money & credit agent wallet
+                dist = AgentCommissionService.distribute_win_with_commission(
+                    user=bet.user,
+                    gross_payout=gross_payout,
+                    reference_id=f"DT-ROUND-{round_obj.id}",
+                    description=f"Dragon Tiger Win on {bet.selection} (Round #{round_obj.round_number})",
+                    category=WalletTransaction.Category.GAME_WIN,
+                )
+                net_payout = dist['net_user_payout']
+
                 bet.win_status = DragonTigerWinStatus.WIN
-                bet.payout = payout
+                bet.payout = net_payout
                 bet.save(update_fields=['win_status', 'payout', 'updated_at'])
 
-                # Credit user wallet atomically
-                WalletService.credit_coins(
-                    user=bet.user,
-                    amount=payout,
-                    category=WalletTransaction.Category.GAME_WIN,
-                    reference_id=f"DT-ROUND-{round_obj.id}",
-                    description=f"Dragon Tiger Win on {bet.selection} (Round #{round_obj.round_number})"
-                )
-
                 if user and bet.user_id == user.id:
-                    total_payout_for_requesting_user += payout
+                    total_payout_for_requesting_user += net_payout
             else:
                 bet.win_status = DragonTigerWinStatus.LOSE
                 bet.payout = Decimal('0.00')

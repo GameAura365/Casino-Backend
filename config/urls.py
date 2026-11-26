@@ -124,6 +124,16 @@ urlpatterns = [
     path('api/game/', include('apps.games.andhra_bhar.urls', namespace='direct-game')),
 
     # ========================================================================
+    # Direct Lucky 7 Dice Game Endpoints
+    # ========================================================================
+    path('api/lucky7/', include('apps.games.lucky_7.urls', namespace='direct-lucky7')),
+
+    # ========================================================================
+    # Direct Enterprise Teen Patti Endpoints
+    # ========================================================================
+    path('api/teenpatti/', include('apps.games.teenpatti.urls', namespace='direct-teenpatti')),
+
+    # ========================================================================
     # Modular Monolith Legacy Aliases (Rule 16 & 17: Zero Business Breaking)
     # ========================================================================
     path('api/accounts/', include('apps.accounts.urls', namespace='legacy-accounts')),

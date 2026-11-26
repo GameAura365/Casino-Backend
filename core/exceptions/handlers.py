@@ -58,30 +58,7 @@ def custom_exception_handler(exc, context):
             status_code=status.HTTP_403_FORBIDDEN
         )
 
-    # 3. Handle Database Operational Errors (Connection exhaustion / quota / network drop)
-    from django.db.utils import OperationalError
-    if isinstance(exc, OperationalError):
-        err_msg = str(exc)
-        if "1226" in err_msg or "max_connections_per_hour" in err_msg:
-            logger.error("[DatabaseResilience] Remote MySQL hourly connection limit reached: %s", err_msg)
-            return standard_response(
-                success=False,
-                message="Database connection quota temporarily congested. Please retry in a moment.",
-                errors={"code": "DB_QUOTA_EXCEEDED", "detail": "Connection limit reached"},
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                headers={"Retry-After": "60"},
-            )
-        elif "Can't connect to MySQL server" in err_msg or "Lost connection" in err_msg:
-            logger.error("[DatabaseResilience] MySQL connection drop: %s", err_msg)
-            return standard_response(
-                success=False,
-                message="Database connection temporarily interrupted. Retrying...",
-                errors={"code": "DB_CONNECTION_LOST", "detail": "Connection lost"},
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                headers={"Retry-After": "10"},
-            )
-
-    # 4. Call standard DRF exception handler
+    # 3. Call standard DRF exception handler
     response = exception_handler(exc, context)
     if response is not None:
         message = "An error occurred."

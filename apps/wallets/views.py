@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .models import Wallet, WalletTransaction, CoinPurchaseRequest, CoinSellingRequest
@@ -74,6 +75,10 @@ class WalletBalanceView(APIView):
     Retrieves the authenticated user's coin wallet breakdown.
     """
     permission_classes = [IsAuthenticated]
+    # Balance is polled by the UI; give it a dedicated per-minute scope
+    # instead of the global 2000/day user cap.
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'wallet_balance'
 
     def get(self, request):
         wallet = WalletService.get_or_create_wallet(request.user)

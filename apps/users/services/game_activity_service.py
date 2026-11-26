@@ -164,6 +164,42 @@ class GameActivityService:
         except Exception:
             pass
 
+        # 4. Lucky 7 Dice Bets
+        try:
+            from apps.games.lucky_7.models import Lucky7Bet
+            l7_bets = Lucky7Bet.objects.filter(user=user).order_by('-created_at')[:limit]
+            for b in l7_bets:
+                coins_paid = float(b.bet_amount or 0)
+                bet_status = (b.win_status or 'PENDING').upper()
+                if bet_status == 'WIN':
+                    coins_won = float(b.payout or 0)
+                    coins_lost = 0.0
+                elif bet_status == 'LOSS':
+                    coins_won = 0.0
+                    coins_lost = coins_paid
+                else:
+                    coins_won = 0.0
+                    coins_lost = 0.0
+
+                result_str = f"{b.result} ({b.dice_1}+{b.dice_2}={b.total})" if b.total is not None else 'PENDING'
+                records.append({
+                    'id': f'L7-{b.bet_id}',
+                    'game_key': 'lucky_7',
+                    'game_name': 'Lucky 7',
+                    'round_id': b.bet_id,
+                    'selection': b.bet_type,
+                    'result': result_str,
+                    'coins_paid': round(coins_paid, 2),
+                    'coins_won': round(coins_won, 2),
+                    'coins_lost': round(coins_lost, 2),
+                    'net_profit': round(coins_won - coins_paid, 2) if bet_status in ('WIN', 'LOSS') else 0.0,
+                    'status': bet_status,
+                    'played_at': b.created_at.isoformat() if b.created_at else timezone.now().isoformat(),
+                    '_sort_ts': b.created_at or timezone.now(),
+                })
+        except Exception:
+            pass
+
         # Sort newest first
         records.sort(key=lambda item: item['_sort_ts'], reverse=True)
 

@@ -1,0 +1,149 @@
+"""
+Agent Commission Distribution Service.
+Handles deducting the managing agent's configured commission percentage from a
+player's winning payout, crediting net winnings to the player's wallet, and
+crediting the commission amount to the agent's wallet and total_commission_earned.
+"""
+from decimal import Decimal, ROUND_HALF_UP
+from django.db import transaction
+
+from apps.accounts.models import UserProfile
+from apps.agents.models import AgentProfile
+from apps.wallets.models import Wallet, WalletTransaction
+
+
+class AgentCommissionService:
+    """Shared service for atomic winning payout & agent commission distribution."""
+
+    @classmethod
+    @transaction.atomic
+    def distribute_win_with_commission(
+        cls,
+        user,
+        gross_payout: Decimal,
+        reference_id: str,
+        description: str,
+        category: str = WalletTransaction.Category.GAME_WIN,
+    ) -> dict:
+        """
+        Deducts the managing agent's commission_percentage from gross_payout,
+        credits net_user_payout to the player's wallet, and credits commission_amount
+        to the managing agent's wallet + AgentProfile.total_commission_earned.
+        """
+        gross_payout = Decimal(str(gross_payout)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+        user_wallet, _ = Wallet.objects.get_or_create(user=user)
+
+        if gross_payout <= Decimal('0.00'):
+            user_wallet = Wallet.objects.select_for_update().get(pk=user_wallet.pk)
+            return {
+                'gross_payout': Decimal('0.00'),
+                'commission_percentage': Decimal('0.00'),
+                'commission_amount': Decimal('0.00'),
+                'net_user_payout': Decimal('0.00'),
+                'agent_user': None,
+                'user_wallet': user_wallet,
+            }
+
+        # Look up managing agent via UserProfile.agent
+        user_profile = (
+            UserProfile.objects
+            .select_related('agent')
+            .filter(user=user)
+            .first()
+        )
+        agent_user = user_profile.agent if (user_profile and user_profile.agent_id) else None
+        agent_profile = None
+        commission_percentage = Decimal('0.00')
+        commission_amount = Decimal('0.00')
+
+        if agent_user and agent_user.id != user.id:
+            agent_profile = (
+                AgentProfile.objects
+                .select_for_update()
+                .filter(user=agent_user, is_active=True)
+                .first()
+            )
+            if agent_profile and agent_profile.commission_percentage > Decimal('0.00'):
+                commission_percentage = min(agent_profile.commission_percentage, Decimal('100.00'))
+                commission_amount = (
+                    gross_payout * commission_percentage / Decimal('100.00')
+                ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+        net_user_payout = gross_payout - commission_amount
+
+        # Lock wallets in deterministic user_id order to prevent deadlocks
+        if agent_user and commission_amount > Decimal('0.00'):
+            agent_wallet, _ = Wallet.objects.get_or_create(user=agent_user)
+            ids_sorted = sorted([user.id, agent_user.id])
+            locked_wallets = {
+                w.user_id: w
+                for w in Wallet.objects.select_for_update().filter(user_id__in=ids_sorted).order_by('user_id')
+            }
+            user_wallet = locked_wallets[user.id]
+            agent_wallet = locked_wallets[agent_user.id]
+        else:
+            user_wallet = Wallet.objects.select_for_update().get(pk=user_wallet.pk)
+            agent_wallet = None
+
+        # 1. Credit net winnings to player's wallet
+        if net_user_payout > Decimal('0.00'):
+            u_avail_before = user_wallet.available_coins
+            u_locked = user_wallet.locked_coins
+            user_wallet.available_coins += net_user_payout
+            user_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+            user_desc = (
+                f"{description} (After {commission_percentage}% agent commission: -{commission_amount})"
+                if commission_amount > Decimal('0.00')
+                else description
+            )
+            WalletTransaction.objects.create(
+                wallet=user_wallet,
+                user=user,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                category=category,
+                amount=net_user_payout,
+                available_balance_before=u_avail_before,
+                available_balance_after=user_wallet.available_coins,
+                locked_balance_before=u_locked,
+                locked_balance_after=u_locked,
+                reference_id=str(reference_id),
+                description=user_desc[:255],
+                performed_by=user,
+            )
+
+        # 2. Credit commission to managing agent's wallet & total_commission_earned
+        if agent_wallet and agent_profile and commission_amount > Decimal('0.00'):
+            a_avail_before = agent_wallet.available_coins
+            a_locked = agent_wallet.locked_coins
+            agent_wallet.available_coins += commission_amount
+            agent_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+            agent_profile.total_commission_earned += commission_amount
+            agent_profile.save(update_fields=['total_commission_earned', 'updated_at'])
+
+            WalletTransaction.objects.create(
+                wallet=agent_wallet,
+                user=agent_user,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                category=WalletTransaction.Category.AGENT_TRANSFER,
+                amount=commission_amount,
+                available_balance_before=a_avail_before,
+                available_balance_after=agent_wallet.available_coins,
+                locked_balance_before=a_locked,
+                locked_balance_after=a_locked,
+                reference_id=str(reference_id),
+                description=f"Agent {commission_percentage}% win commission from {user.username} ({reference_id})"[:255],
+                performed_by=user,
+            )
+
+        return {
+            'gross_payout': gross_payout,
+            'commission_percentage': commission_percentage,
+            'commission_amount': commission_amount,
+            'net_user_payout': net_user_payout,
+            'agent_user': agent_user,
+            'user_wallet': user_wallet,
+        }
+

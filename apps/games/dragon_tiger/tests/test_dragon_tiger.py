@@ -338,23 +338,13 @@ class DragonTigerTests(APITestCase):
         self.assertFalse(res.data.get('success', True))
         self.assertIn('closed', res.data.get('message', ''))
 
-    def test_09_db_quota_error_is_clean_503(self):
-        """MySQL 1226 is a retryable 503, never an uncaught 500."""
-        from django.db.utils import OperationalError
-        from core.exceptions import custom_exception_handler
-        from core.middleware.database_resilience import DatabaseResilienceMiddleware
+    def test_09_local_mysql_only(self):
+        """Use the dedicated local MySQL instance, never the shared doctor DB."""
+        from django.conf import settings
 
-        exc = OperationalError(
-            "(1226, \"User 'user' has exceeded the 'max_connections_per_hour' "
-            "resource (current value: 500)\")"
-        )
-
-        handler_response = custom_exception_handler(exc, {})
-        self.assertEqual(handler_response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        self.assertEqual(handler_response.data['errors']['code'], 'DB_QUOTA_EXCEEDED')
-        self.assertEqual(handler_response.headers['Retry-After'], '60')
-
-        middleware = DatabaseResilienceMiddleware(lambda request: None)
-        middleware_response = middleware.process_exception(None, exc)
-        self.assertEqual(middleware_response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        self.assertEqual(middleware_response['Retry-After'], '60')
+        db = settings.DATABASES['default']
+        self.assertEqual(db['ENGINE'], 'django.db.backends.mysql')
+        self.assertEqual(db['HOST'], '127.0.0.1')
+        self.assertEqual(str(db['PORT']), '3307')
+        self.assertEqual(db['USER'], 'gaming_user')
+        self.assertIn(db['NAME'], ('gaming_db', 'test_gaming_db'))

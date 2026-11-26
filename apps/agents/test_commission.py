@@ -1,0 +1,134 @@
+from decimal import Decimal
+from unittest.mock import patch
+from django.test import TestCase
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from apps.accounts.models import UserProfile
+from apps.agents.models import AgentProfile
+from apps.wallets.models import Wallet, WalletTransaction
+from apps.agents.commission_service import AgentCommissionService
+from apps.games.lucky_7.constants import Lucky7BetType
+
+User = get_user_model()
+
+
+class AgentWinCommissionTests(TestCase):
+    def setUp(self):
+        self.agent_user = User.objects.create_user(
+            username='comm_agent',
+            email='comm_agent@example.com',
+            phone='9990001111',
+            password='Agent@123',
+            role='AGENT',
+        )
+        self.agent_profile, _ = AgentProfile.objects.get_or_create(
+            user=self.agent_user,
+            defaults={'agent_code': 'AG-COMM01'}
+        )
+        self.agent_profile.commission_percentage = Decimal('10.00')
+        self.agent_profile.is_active = True
+        self.agent_profile.save()
+        self.agent_wallet, _ = Wallet.objects.get_or_create(
+            user=self.agent_user,
+            defaults={'available_coins': Decimal('500.00')}
+        )
+        self.agent_wallet.available_coins = Decimal('500.00')
+        self.agent_wallet.save()
+
+        self.player = User.objects.create_user(
+            username='comm_player',
+            email='comm_player@example.com',
+            phone='9990002222',
+            password='User@123',
+            role='USER',
+        )
+        UserProfile.objects.update_or_create(user=self.player, defaults={'agent': self.agent_user})
+        self.player_wallet, _ = Wallet.objects.get_or_create(
+            user=self.player,
+            defaults={'available_coins': Decimal('1000.00')}
+        )
+        self.player_wallet.available_coins = Decimal('1000.00')
+        self.player_wallet.save()
+
+        self.client = APIClient()
+        token = str(RefreshToken.for_user(self.player).access_token)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+    def test_distribute_win_with_10_percent_commission(self):
+        res = AgentCommissionService.distribute_win_with_commission(
+            user=self.player,
+            gross_payout=Decimal('200.00'),
+            reference_id='TEST-WIN-1',
+            description='Test Win Payout',
+        )
+        self.assertEqual(res['commission_percentage'], Decimal('10.00'))
+        self.assertEqual(res['commission_amount'], Decimal('20.00'))
+        self.assertEqual(res['net_user_payout'], Decimal('180.00'))
+
+        self.player_wallet.refresh_from_db()
+        self.agent_wallet.refresh_from_db()
+        self.agent_profile.refresh_from_db()
+
+        self.assertEqual(self.player_wallet.available_coins, Decimal('1180.00'))
+        self.assertEqual(self.agent_wallet.available_coins, Decimal('520.00'))
+        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('20.00'))
+
+        agent_tx = WalletTransaction.objects.filter(user=self.agent_user, reference_id='TEST-WIN-1').first()
+        self.assertIsNotNone(agent_tx)
+        self.assertEqual(agent_tx.amount, Decimal('20.00'))
+
+    def test_lucky7_win_cuts_agent_commission_and_credits_agent_wallet(self):
+        resp = self.client.post('/api/lucky7/place-bet/', {
+            'betType': 'EXACT_7',
+            'betAmount': 100,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201)
+        bet_id = resp.data['data']['betId']
+
+        # Gross payout = 100 * 5 = 500. 10% commission = 50 -> Agent gets 50, User gets 450
+        with patch('apps.games.lucky_7.services.lucky_7_service.Lucky7Service._roll_two_dice', return_value=(3, 4, 7, Lucky7BetType.EXACT_7)):
+            res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
+
+        self.assertEqual(res_resp.status_code, 200)
+        data = res_resp.data['data']
+        self.assertEqual(data['grossPayout'], 500.0)
+        self.assertEqual(data['commissionDeducted'], 50.0)
+        self.assertEqual(data['payout'], 450.0)
+
+        self.player_wallet.refresh_from_db()
+        self.agent_wallet.refresh_from_db()
+        self.agent_profile.refresh_from_db()
+
+        # Player started with 1000 - 100 bet + 450 net win = 1350
+        self.assertEqual(self.player_wallet.available_coins, Decimal('1350.00'))
+        # Agent started with 500 + 50 commission = 550
+        self.assertEqual(self.agent_wallet.available_coins, Decimal('550.00'))
+        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('50.00'))
+
+    def test_player_without_agent_receives_full_payout(self):
+        solo_player = User.objects.create_user(
+            username='solo_player',
+            email='solo_player@example.com',
+            phone='9990003333',
+            password='User@123',
+            role='USER',
+        )
+        solo_wallet, _ = Wallet.objects.get_or_create(
+            user=solo_player,
+            defaults={'available_coins': Decimal('500.00')}
+        )
+        solo_wallet.available_coins = Decimal('500.00')
+        solo_wallet.save()
+
+        res = AgentCommissionService.distribute_win_with_commission(
+            user=solo_player,
+            gross_payout=Decimal('200.00'),
+            reference_id='TEST-SOLO-1',
+            description='Solo Win',
+        )
+        self.assertEqual(res['commission_amount'], Decimal('0.00'))
+        self.assertEqual(res['net_user_payout'], Decimal('200.00'))
+        solo_wallet.refresh_from_db()
+        self.assertEqual(solo_wallet.available_coins, Decimal('700.00'))

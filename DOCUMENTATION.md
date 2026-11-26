@@ -9,7 +9,7 @@ This project is a high-performance, modular backend developed for a **Coin-Based
 The backend is built with:
 - **Language**: Python 3.12
 - **Framework**: Django 5.1 & Django REST Framework (DRF) 3.17
-- **Database**: MySQL 8.x (configured with PyMySQL connector for Windows compatibility)
+- **Database**: Dedicated local MySQL instance on `127.0.0.1:3307` (`gaming_db`) — no remote/doctor credentials
 - **Authentication**: JWT (JSON Web Tokens via SimpleJWT)
 - **Architecture**: Modular Domain-Driven Design (apps organized cleanly inside `apps/`)
 
@@ -18,7 +18,7 @@ The backend is built with:
 c:\gaming\backendgaming\
 │
 ├── core/                        # Root Django project settings & URL dispatcher
-│   ├── __init__.py              # PyMySQL MySQLdb hook for Windows
+│   ├── __init__.py              # Package init (no database driver hooks)
 │   ├── asgi.py                  # ASGI entrypoint for WebSockets / Channels
 │   ├── wsgi.py                  # WSGI entrypoint for HTTP
 │   ├── settings.py              # Environment-based centralized settings
@@ -57,7 +57,7 @@ c:\gaming\backendgaming\
 - `djangorestframework-simplejwt`: Access and refresh token generation, rotation, and validation.
 - `django-cors-headers`: Cross-Origin Resource Sharing for React/Vue/Flutter/Mobile frontends.
 - `python-dotenv`: Automated loading of `.env` configuration.
-- `pymysql` & `cryptography`: Pure-Python MySQL database driver, eliminating the need for Microsoft C++ Build Tools on Windows.
+- `pymysql` & `cryptography`: pure-Python MySQL driver for the dedicated local MySQL instance.
 - `django-filter`: Query-parameter filtering for DRF listing endpoints.
 - `Pillow`: Image validation and processing for user avatars and game logos.
 
@@ -68,12 +68,12 @@ SECRET_KEY=django-insecure-gaming-platform-super-secret-key-change-in-production
 DEBUG=True
 ALLOWED_HOSTS=127.0.0.1,localhost
 
-# MySQL Database Connection
-DB_NAME=gaming_platform_db
-DB_USER=root
-DB_PASSWORD=root
-DB_HOST=127.0.0.1
-DB_PORT=3306
+# Local MySQL for gaming (dedicated instance; no doctor credentials)
+GAMING_DB_HOST=127.0.0.1
+GAMING_DB_PORT=3307
+GAMING_DB_NAME=gaming_db
+GAMING_DB_USER=gaming_user
+GAMING_DB_PASSWORD=your_local_mysql_password
 
 # CORS Whitelist (Frontend Origins)
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173
@@ -242,10 +242,10 @@ Set-Location -Path "c:\gaming\backendgaming"
 .\venv\Scripts\Activate.ps1
 ```
 
-### Step 2: Ensure MySQL Database Exists
-Ensure your MySQL server is running, and create the database:
-```sql
-CREATE DATABASE gaming_platform_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+### Step 2: Start the Local MySQL Server
+The dedicated instance uses `C:\gaming\mysql-gaming.ini` and stores its data in `C:\gaming\mysql-data`:
+```powershell
+Start-Process -FilePath 'C:\mydoctor\mysql\bin\mysqld.exe' -ArgumentList '--defaults-file=C:\gaming\mysql-gaming.ini' -WindowStyle Hidden
 ```
 
 ### Step 3: Run Migrations
