@@ -94,22 +94,25 @@ class DragonTigerSettlementService:
                 }
             }
 
-        # Determine target sequence outcome: WIN or LOSE
-        cursor = room.sequence_index % len(RESULT_SEQUENCE)
-        target_outcome = RESULT_SEQUENCE[cursor]
-
         # Fetch all bets on this round
         bets = list(DragonTigerBetRepository.get_bets_for_round(round_obj, lock=True))
 
-        # Determine primary user's selection to satisfy the demo sequence
+        # Determine primary user's selection
         user_bet = None
         if user:
             user_bet = next((b for b in bets if b.user_id == user.id), None)
         if not user_bet and bets:
             user_bet = bets[0]
 
-        # Determine winning side based on sequence
-        winning_selection = cls._determine_winning_side(target_outcome, user_bet)
+        # Resolve outcome: Admin override (if declared within 15s) else 10-round Bot/User pattern
+        from apps.games.services.result_control_service import GameResultControlService
+        winning_selection, target_outcome = GameResultControlService.resolve_round_outcome(
+            game_type='DRAGON_TIGER',
+            round_id=str(round_obj.id),
+            user_selection=user_bet.selection if user_bet else '',
+            all_sides=[DragonTigerSelection.DRAGON, DragonTigerSelection.TIGER, DragonTigerSelection.TIE],
+            losing_sides=[DragonTigerSelection.DRAGON, DragonTigerSelection.TIGER],
+        )
 
         # Generate realistic cards reflecting this outcome
         dragon_card, tiger_card = CardEngine.deal_cards_for_result(winning_selection)

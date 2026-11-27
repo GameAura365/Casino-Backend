@@ -687,7 +687,12 @@ class AgentService:
 
     @classmethod
     @transaction.atomic
-    def approve_password_reset_request(cls, request_id: int, admin_user: User) -> tuple[AgentPasswordResetRequest, str]:
+    def approve_password_reset_request(
+        cls,
+        request_id: int,
+        admin_user: User,
+        new_password: str = None,
+    ) -> tuple[AgentPasswordResetRequest, str]:
         """
         Admin approves agent forgot password request:
         - Validates request is PENDING.
@@ -712,8 +717,13 @@ class AgentService:
 
         agent_user = reset_req.agent
 
-        random_chars = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
-        temp_password = f"Tmp#{random_chars}1A"
+        if new_password and str(new_password).strip():
+            temp_password = str(new_password).strip()
+            if len(temp_password) < 8 or not any(c.isdigit() for c in temp_password) or not any(c.isalpha() for c in temp_password):
+                raise ValidationError({"new_password": "Password must be at least 8 characters and contain at least one letter and one number."})
+        else:
+            random_chars = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+            temp_password = f"Tmp#{random_chars}1A"
         reset_token = uuid.uuid4().hex
 
         # Update Agent User Account

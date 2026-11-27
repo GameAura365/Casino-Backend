@@ -16,6 +16,22 @@ User = get_user_model()
 
 class AgentWinCommissionTests(TestCase):
     def setUp(self):
+        self.admin_user, _ = User.objects.get_or_create(
+            username='comm_admin',
+            defaults={
+                'email': 'comm_admin@example.com',
+                'phone': '9990000001',
+                'role': 'ADMIN',
+                'is_active': True,
+            }
+        )
+        self.admin_wallet, _ = Wallet.objects.get_or_create(
+            user=self.admin_user,
+            defaults={'available_coins': Decimal('1000.00')}
+        )
+        self.admin_wallet.available_coins = Decimal('1000.00')
+        self.admin_wallet.save()
+
         self.agent_user = User.objects.create_user(
             username='comm_agent',
             email='comm_agent@example.com',
@@ -69,15 +85,18 @@ class AgentWinCommissionTests(TestCase):
 
         self.player_wallet.refresh_from_db()
         self.agent_wallet.refresh_from_db()
+        self.admin_wallet.refresh_from_db()
         self.agent_profile.refresh_from_db()
 
         self.assertEqual(self.player_wallet.available_coins, Decimal('1180.00'))
-        self.assertEqual(self.agent_wallet.available_coins, Decimal('520.00'))
-        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('20.00'))
+        # Agent wallet & commission earned stay unchanged; Admin receives the 20.00 commission
+        self.assertEqual(self.agent_wallet.available_coins, Decimal('500.00'))
+        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('0.00'))
+        self.assertEqual(self.admin_wallet.available_coins, Decimal('1020.00'))
 
-        agent_tx = WalletTransaction.objects.filter(user=self.agent_user, reference_id='TEST-WIN-1').first()
-        self.assertIsNotNone(agent_tx)
-        self.assertEqual(agent_tx.amount, Decimal('20.00'))
+        admin_tx = WalletTransaction.objects.filter(user=self.admin_user, reference_id='TEST-WIN-1').first()
+        self.assertIsNotNone(admin_tx)
+        self.assertEqual(admin_tx.amount, Decimal('20.00'))
 
     def test_lucky7_win_cuts_agent_commission_and_credits_agent_wallet(self):
         resp = self.client.post('/api/lucky7/place-bet/', {
@@ -101,11 +120,13 @@ class AgentWinCommissionTests(TestCase):
         self.agent_wallet.refresh_from_db()
         self.agent_profile.refresh_from_db()
 
+        self.admin_wallet.refresh_from_db()
         # Player started with 1000 - 100 bet + 450 net win = 1350
         self.assertEqual(self.player_wallet.available_coins, Decimal('1350.00'))
-        # Agent started with 500 + 50 commission = 550
-        self.assertEqual(self.agent_wallet.available_coins, Decimal('550.00'))
-        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('50.00'))
+        # Agent wallet stays 500; Admin receives the 50 commission (1000 + 50 = 1050)
+        self.assertEqual(self.agent_wallet.available_coins, Decimal('500.00'))
+        self.assertEqual(self.agent_profile.total_commission_earned, Decimal('0.00'))
+        self.assertEqual(self.admin_wallet.available_coins, Decimal('1050.00'))
 
     def test_player_without_agent_receives_full_payout(self):
         solo_player = User.objects.create_user(
@@ -150,8 +171,8 @@ class AgentWinCommissionTests(TestCase):
         )
 
         client = APIClient()
-        client.force_authenticate(user=self.agent_user)
-        resp = client.get('/api/agent/commissions/')
+        client.force_authenticate(user=self.admin_user)
+        resp = client.get('/api/admin/commissions/')
         self.assertEqual(resp.status_code, 200)
         data = resp.data['data']
         self.assertEqual(data['summary']['total'], 30.0)

@@ -61,6 +61,7 @@ from apps.agents.views import (
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
     AgentCommissionListView,
+    AdminCommissionListView,
 )
 from apps.users.views import UserGameActivityView
 from apps.wallets.views import (
@@ -91,6 +92,10 @@ from apps.games.rummy.views import (
     RummyGameResultView,
     RummyWalletBalanceView,
     RummyWalletHistoryView,
+)
+from apps.games.views.live_round_views import (
+    AdminLiveRoundListView,
+    AdminLiveRoundDeclareView,
 )
 
 
@@ -216,6 +221,8 @@ urlpatterns = [
     path('api/admin/rooms/<str:room_id>/simulate-join/', AdminMatchRoomActionView.as_view(), {'action': 'simulate-join'}, name='admin-rooms-simulate-join-direct'),
     path('api/admin/rooms/<str:room_id>/reset-joined/', AdminMatchRoomActionView.as_view(), {'action': 'reset-joined'}, name='admin-rooms-reset-joined-direct'),
     path('api/admin/rooms/<str:room_id>/', AdminMatchRoomActionView.as_view(), name='admin-rooms-action-direct'),
+    path('api/admin/live-rounds/', AdminLiveRoundListView.as_view(), name='admin-live-rounds-list'),
+    path('api/admin/live-rounds/declare/', AdminLiveRoundDeclareView.as_view(), name='admin-live-rounds-declare'),
     path('api/rooms/hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners-direct'),
     path('api/rooms/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias-direct'),
     path('api/banners/hero/', PublicHeroBannersView.as_view(), name='banners-hero-alias-direct'),
@@ -250,6 +257,7 @@ urlpatterns = [
     path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-direct'),
     path('api/agent/seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token-direct'),
     path('api/agent/commissions/', AgentCommissionListView.as_view(), name='agent-commissions-direct'),
+    path('api/admin/commissions/', AdminCommissionListView.as_view(), name='admin-commissions-direct'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-direct'),
 
     # User Authentication & Profile Endpoints (/api/user/...)

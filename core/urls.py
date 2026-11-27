@@ -55,11 +55,16 @@ from apps.agents.views import (
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
     AgentCommissionListView,
+    AdminCommissionListView,
 )
 from apps.wallets.views import (
     WalletBalanceView,
     UserCoinPurchaseRequestListCreateView,
     UserCoinSellingRequestListCreateView,
+)
+from apps.games.views.live_round_views import (
+    AdminLiveRoundListView,
+    AdminLiveRoundDeclareView,
 )
 from apps.notifications.views import (
     NotificationListView,
@@ -162,6 +167,8 @@ urlpatterns = [
     path('api/admin/coin-requests/<str:request_id>/approved/', AdminApproveCoinRequestView.as_view(), name='admin-coin-requests-approved-root'),
     path('api/admin/coin-requests/<str:request_id>/reject/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-reject-root'),
     path('api/admin/coin-requests/<str:request_id>/rejected/', AdminRejectCoinRequestView.as_view(), name='admin-coin-requests-rejected-root'),
+    path('api/admin/live-rounds/', AdminLiveRoundListView.as_view(), name='admin-live-rounds-list-root'),
+    path('api/admin/live-rounds/declare/', AdminLiveRoundDeclareView.as_view(), name='admin-live-rounds-declare-root'),
 
     # Admin Match & Platform Rooms API Endpoints
     path('api/admin/rooms/', AdminMatchRoomListCreateView.as_view(), name='admin-rooms-list-create-root'),
@@ -208,6 +215,7 @@ urlpatterns = [
     path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-root'),
     path('api/agent/seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token-root'),
     path('api/agent/commissions/', AgentCommissionListView.as_view(), name='agent-commissions-root'),
+    path('api/admin/commissions/', AdminCommissionListView.as_view(), name='admin-commissions-root'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-root'),
 
     # User Authentication & Profile Endpoints (/api/user/...)

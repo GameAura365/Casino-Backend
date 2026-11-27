@@ -54,6 +54,8 @@ urlpatterns = [
     # ========================================================================
     # Submit purchase request (Player) / List purchase requests (Player/Agent/Admin)
     path('purchase-requests/', UserCoinPurchaseRequestListCreateView.as_view(), name='coin-purchase-requests-list-create'),
+    path('deposit-request/', UserCoinPurchaseRequestListCreateView.as_view(), name='coin-deposit-request-alias'),
+    path('deposit-requests/', UserCoinPurchaseRequestListCreateView.as_view(), name='coin-deposit-requests-alias'),
 
     # View individual purchase request details
     path('purchase-requests/<int:request_id>/', UserCoinPurchaseRequestDetailView.as_view(), name='coin-purchase-request-detail'),
@@ -72,6 +74,8 @@ urlpatterns = [
     # ========================================================================
     # Submit selling request (Player) / List selling requests (Player/Agent/Admin)
     path('selling-requests/', UserCoinSellingRequestListCreateView.as_view(), name='coin-selling-requests-list-create'),
+    path('withdraw-request/', UserCoinSellingRequestListCreateView.as_view(), name='coin-withdraw-request-alias'),
+    path('withdraw-requests/', UserCoinSellingRequestListCreateView.as_view(), name='coin-withdraw-requests-alias'),
 
     # View individual selling request details
     path('selling-requests/<int:request_id>/', UserCoinSellingRequestDetailView.as_view(), name='coin-selling-request-detail'),

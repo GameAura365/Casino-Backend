@@ -115,6 +115,16 @@ class AndhraBharService:
         # Generate unique game ID: e.g. GAME001 or GAME-YYYYMMDD-HEX
         game_id = f"GAME{timezone.now().strftime('%m%d%H%M%S')}{uuid.uuid4().hex[:4].upper()}"
 
+        # Register 15-second Admin Result Override window
+        from apps.games.services.result_control_service import GameResultControlService
+        GameResultControlService.register_pending_round(
+            game_type='ANDHRA_BHAR',
+            round_id=game_id,
+            user=user,
+            user_selection=clean_selection,
+            bet_amount=amount,
+        )
+
         # Atomically deduct bet amount
         wallet, tx = WalletService.debit_coins(
             user=user,
@@ -195,33 +205,46 @@ class AndhraBharService:
                 "walletBalance": float(user_wallet.available_coins)
             }
 
-        # Deal cards matching the Joker
+        # Resolve target winning side: Admin override (if declared) else 10-round Bot/User pattern
+        from apps.games.services.result_control_service import GameResultControlService
+        target_winning_side, _outcome_tag = GameResultControlService.resolve_round_outcome(
+            game_type='ANDHRA_BHAR',
+            round_id=game_round.game_id,
+            user_selection=game_round.selected_side,
+            all_sides=["ANDHRA", "BHAR"],
+        )
+
+        # Deal cards matching the Joker and landing on target_winning_side
         joker = game_round.joker_card or generate_random_card()
         target_value = joker["value"]
 
         andhra_cards: List[dict] = []
         bhar_cards: List[dict] = []
-        winning_side = None
+        winning_side = target_winning_side
         winning_card = None
 
-        # Simulate cards dealt alternately: 1st card to Andhra, 2nd to Bhar, etc.
-        turn = "ANDHRA"
-        for _ in range(30):
-            card = generate_random_card()
-            if turn == "ANDHRA":
-                andhra_cards.append(card)
-                if card["value"] == target_value:
-                    winning_side = "ANDHRA"
-                    winning_card = card
-                    break
-                turn = "BHAR"
-            else:
-                bhar_cards.append(card)
-                if card["value"] == target_value:
-                    winning_side = "BHAR"
-                    winning_card = card
-                    break
-                turn = "ANDHRA"
+        non_matching = lambda: next(
+            c for c in (generate_random_card() for _ in range(20)) if c["value"] != target_value
+        )
+        # Deal a few alternating non-matching cards, then land the matching card on target_winning_side
+        rounds_before_hit = random.randint(1, 3)
+        for _ in range(rounds_before_hit):
+            andhra_cards.append(non_matching())
+            bhar_cards.append(non_matching())
+
+        matching_suit = random.choice([s for s in SUITS if s["symbol"] != joker.get("symbol")])
+        winning_card = {
+            "rank": joker["rank"],
+            "value": joker["value"],
+            "suit": matching_suit["suit"],
+            "symbol": matching_suit["symbol"],
+            "is_red": matching_suit["is_red"],
+        }
+        if target_winning_side == "ANDHRA":
+            andhra_cards.append(winning_card)
+        else:
+            andhra_cards.append(non_matching())
+            bhar_cards.append(winning_card)
 
         if not winning_side:
             # Guarantee match on chosen random side if deck simulation ran out

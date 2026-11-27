@@ -442,9 +442,11 @@ class AdminAgentPasswordRequestApproveView(APIView):
 
     def post(self, request, request_id):
         try:
-            reset_req, _ = AgentService.approve_password_reset_request(
+            new_password = request.data.get('new_password') or request.data.get('password')
+            reset_req, temp_password = AgentService.approve_password_reset_request(
                 request_id=request_id,
-                admin_user=request.user
+                admin_user=request.user,
+                new_password=new_password,
             )
             return standard_response(
                 success=True,
@@ -454,6 +456,8 @@ class AdminAgentPasswordRequestApproveView(APIView):
                     "agent_id": reset_req.agent.id,
                     "agent_username": reset_req.agent.username,
                     "request_status": reset_req.request_status,
+                    "temporary_password": temp_password,
+                    "must_change_password": True,
                     "reviewed_at": reset_req.reviewed_at,
                     "reviewed_by": request.user.username,
                 },
@@ -631,13 +635,13 @@ class SeamlessAgentTokenView(APIView):
             user = User.objects.filter(id=user_id, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
         if not user and username:
             user = User.objects.filter(username__iexact=username, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
-        if not user:
+        if not user and not user_id and not username:
             user = User.objects.filter(role=User.Role.AGENT, is_active=True).order_by('id').first()
 
         if not user:
             return standard_response(
                 success=False,
-                message="No active agent account found.",
+                message="Matching active agent account not found.",
                 status_code=status.HTTP_404_NOT_FOUND
             )
 
@@ -1873,6 +1877,35 @@ class AgentCommissionListView(APIView):
         return standard_response(
             success=True,
             message="Agent commission report retrieved successfully.",
+            data=data,
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminCommissionListView(APIView):
+    """
+    Admin Commission Earnings Report:
+    GET /api/admin/commissions/
+    Returns summary, per-user commission breakdown, per-game commission breakdown,
+    and paginated commission ledger entries credited to Admin from player wins.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        from .commission_service import AgentCommissionService
+        data = AgentCommissionService.get_agent_commission_report(
+            agent_user=request.user,
+            date_range=request.query_params.get('date_range', 'all'),
+            game=request.query_params.get('game', 'all'),
+            search=request.query_params.get('search', ''),
+            sort_by=request.query_params.get('sort_by', 'date'),
+            sort_order=request.query_params.get('sort_order', 'desc'),
+            page=request.query_params.get('page', 1),
+            page_size=request.query_params.get('page_size', 10),
+        )
+        return standard_response(
+            success=True,
+            message="Admin commission report retrieved successfully.",
             data=data,
             status_code=status.HTTP_200_OK,
         )

@@ -117,6 +117,16 @@ class DragonTigerBetService:
             description=f"Dragon Tiger Bet on {clean_selection} (Round #{round_obj.round_number})"
         )
 
+        # Register 15-second Admin Result Override window
+        from apps.games.services.result_control_service import GameResultControlService
+        GameResultControlService.register_pending_round(
+            game_type='DRAGON_TIGER',
+            round_id=str(round_obj.id),
+            user=user,
+            user_selection=clean_selection,
+            bet_amount=amount,
+        )
+
         # Create Bet Record
         bet = DragonTigerBetRepository.create_bet(
             user=user,

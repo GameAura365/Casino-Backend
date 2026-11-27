@@ -45,7 +45,11 @@ class AgentCommissionService:
                 'user_wallet': user_wallet,
             }
 
-        # Look up managing agent via UserProfile.agent
+        # Look up managing agent's configured commission rate (if player belongs to an agent)
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+        User = get_user_model()
+
         user_profile = (
             UserProfile.objects
             .select_related('agent')
@@ -60,7 +64,6 @@ class AgentCommissionService:
         if agent_user and agent_user.id != user.id:
             agent_profile = (
                 AgentProfile.objects
-                .select_for_update()
                 .filter(user=agent_user, is_active=True)
                 .first()
             )
@@ -70,21 +73,33 @@ class AgentCommissionService:
                     gross_payout * commission_percentage / Decimal('100.00')
                 ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
+        # Commission goes to Platform Admin (not Agent)
+        admin_user = (
+            User.objects
+            .filter(is_active=True)
+            .filter(Q(role='ADMIN') | Q(is_superuser=True))
+            .order_by('id')
+            .first()
+        )
+        if not admin_user or admin_user.id == user.id:
+            commission_percentage = Decimal('0.00')
+            commission_amount = Decimal('0.00')
+
         net_user_payout = gross_payout - commission_amount
 
         # Lock wallets in deterministic user_id order to prevent deadlocks
-        if agent_user and commission_amount > Decimal('0.00'):
-            agent_wallet, _ = Wallet.objects.get_or_create(user=agent_user)
-            ids_sorted = sorted([user.id, agent_user.id])
+        if admin_user and commission_amount > Decimal('0.00'):
+            Wallet.objects.get_or_create(user=admin_user)
+            ids_sorted = sorted([user.id, admin_user.id])
             locked_wallets = {
                 w.user_id: w
                 for w in Wallet.objects.select_for_update().filter(user_id__in=ids_sorted).order_by('user_id')
             }
             user_wallet = locked_wallets[user.id]
-            agent_wallet = locked_wallets[agent_user.id]
+            admin_wallet = locked_wallets[admin_user.id]
         else:
             user_wallet = Wallet.objects.select_for_update().get(pk=user_wallet.pk)
-            agent_wallet = None
+            admin_wallet = None
 
         # 1. Credit net winnings to player's wallet
         if net_user_payout > Decimal('0.00'):
@@ -94,7 +109,7 @@ class AgentCommissionService:
             user_wallet.save(update_fields=['available_coins', 'updated_at'])
 
             user_desc = (
-                f"{description} (After {commission_percentage}% agent commission: -{commission_amount})"
+                f"{description} (After {commission_percentage}% platform commission: -{commission_amount})"
                 if commission_amount > Decimal('0.00')
                 else description
             )
@@ -113,28 +128,25 @@ class AgentCommissionService:
                 performed_by=user,
             )
 
-        # 2. Credit commission to managing agent's wallet & total_commission_earned
-        if agent_wallet and agent_profile and commission_amount > Decimal('0.00'):
-            a_avail_before = agent_wallet.available_coins
-            a_locked = agent_wallet.locked_coins
-            agent_wallet.available_coins += commission_amount
-            agent_wallet.save(update_fields=['available_coins', 'updated_at'])
-
-            agent_profile.total_commission_earned += commission_amount
-            agent_profile.save(update_fields=['total_commission_earned', 'updated_at'])
+        # 2. Credit commission to Platform Admin's wallet (NOT Agent)
+        if admin_wallet and admin_user and commission_amount > Decimal('0.00'):
+            a_avail_before = admin_wallet.available_coins
+            a_locked = admin_wallet.locked_coins
+            admin_wallet.available_coins += commission_amount
+            admin_wallet.save(update_fields=['available_coins', 'updated_at'])
 
             WalletTransaction.objects.create(
-                wallet=agent_wallet,
-                user=agent_user,
+                wallet=admin_wallet,
+                user=admin_user,
                 transaction_type=WalletTransaction.TransactionType.CREDIT,
-                category=WalletTransaction.Category.AGENT_TRANSFER,
+                category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
                 amount=commission_amount,
                 available_balance_before=a_avail_before,
-                available_balance_after=agent_wallet.available_coins,
+                available_balance_after=admin_wallet.available_coins,
                 locked_balance_before=a_locked,
                 locked_balance_after=a_locked,
                 reference_id=str(reference_id),
-                description=f"Agent {commission_percentage}% win commission from {user.username} ({reference_id})"[:255],
+                description=f"Admin {commission_percentage}% win commission from {user.username} ({reference_id})"[:255],
                 performed_by=user,
             )
 
@@ -144,6 +156,7 @@ class AgentCommissionService:
             'commission_amount': commission_amount,
             'net_user_payout': net_user_payout,
             'agent_user': agent_user,
+            'admin_user': admin_user,
             'user_wallet': user_wallet,
         }
 
@@ -166,7 +179,7 @@ class AgentCommissionService:
     @staticmethod
     def _parse_rate(description: str, default_rate: Decimal) -> float:
         import re
-        match = re.search(r'Agent\s+([\d.]+)%\s+win\s+commission', description or '', re.IGNORECASE)
+        match = re.search(r'(?:Agent|Admin)\s+([\d.]+)%\s+win\s+commission', description or '', re.IGNORECASE)
         if match:
             try:
                 return float(match.group(1))
@@ -205,7 +218,6 @@ class AgentCommissionService:
             .filter(
                 user=agent_user,
                 transaction_type=WalletTransaction.TransactionType.CREDIT,
-                category=WalletTransaction.Category.AGENT_TRANSFER,
                 description__icontains='win commission',
             )
             .order_by('-created_at')

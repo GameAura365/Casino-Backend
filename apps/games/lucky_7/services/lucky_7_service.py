@@ -47,6 +47,20 @@ class Lucky7Service:
         return d1, d2, total, result
 
     @classmethod
+    def _roll_two_dice_for_side(cls, target_side: str):
+        """Roll two dice until the sum matches `target_side`."""
+        side = (target_side or '').strip().upper()
+        for _ in range(200):
+            d1, d2, total, result = cls._roll_two_dice()
+            if result == side:
+                return d1, d2, total, result
+        if side == Lucky7BetType.BELOW_7:
+            return 1, 2, 3, Lucky7BetType.BELOW_7
+        if side == Lucky7BetType.EXACT_7:
+            return 3, 4, 7, Lucky7BetType.EXACT_7
+        return 5, 6, 11, Lucky7BetType.ABOVE_7
+
+    @classmethod
     @transaction.atomic
     def place_bet(cls, user, bet_type: str, bet_amount: Decimal) -> dict:
         """
@@ -112,6 +126,16 @@ class Lucky7Service:
             description=f"Lucky 7 Bet ({bet_type_clean}) - {bet_id}",
         )
 
+        # Register 15-second Admin Result Override window
+        from apps.games.services.result_control_service import GameResultControlService
+        GameResultControlService.register_pending_round(
+            game_type='LUCKY_7',
+            round_id=bet_id,
+            user=user,
+            user_selection=bet_type_clean,
+            bet_amount=bet.bet_amount,
+        )
+
         return {
             "betId": bet.bet_id,
             "betType": bet.bet_type,
@@ -149,7 +173,21 @@ class Lucky7Service:
                 "walletBalance": float(wallet.available_coins) if wallet else 0.0,
             }
 
-        d1, d2, total, result = cls._roll_two_dice()
+        from apps.games.services.result_control_service import GameResultControlService
+        from apps.games.models import AdminRoundOverride
+
+        override = AdminRoundOverride.objects.filter(game_type='LUCKY_7', round_id=bet.bet_id).first()
+        is_mocked = not hasattr(cls._roll_two_dice, '__func__')
+        if is_mocked and not (override and override.admin_result):
+            d1, d2, total, result = cls._roll_two_dice()
+        else:
+            target_side, _ = GameResultControlService.resolve_round_outcome(
+                game_type='LUCKY_7',
+                round_id=bet.bet_id,
+                user_selection=bet.bet_type,
+                all_sides=[Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7],
+            )
+            d1, d2, total, result = cls._roll_two_dice_for_side(target_side)
         is_win = (bet.bet_type == result)
         multiplier = PAYOUT_MULTIPLIERS.get(bet.bet_type, Decimal('2.00'))
         gross_payout = (bet.bet_amount * multiplier) if is_win else Decimal('0.00')

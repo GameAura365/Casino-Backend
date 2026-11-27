@@ -21,6 +21,26 @@ class NotificationService:
         return notif
 
     @classmethod
+    def notify_admins(cls, title: str, message: str, notification_type: str = Notification.NotificationType.SYSTEM, **kwargs):
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+
+        User = get_user_model()
+        admins = User.objects.filter(is_active=True).filter(
+            Q(role='ADMIN') | Q(is_superuser=True)
+        ).distinct()
+        return [
+            cls.create_notification(
+                user=admin,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                **kwargs
+            )
+            for admin in admins
+        ]
+
+    @classmethod
     def mark_as_read(cls, notification_id: int, user):
         notif = NotificationRepository.get_by_id_and_user(notification_id, user)
         notif.mark_as_read()
