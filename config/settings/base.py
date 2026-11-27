@@ -80,6 +80,7 @@ LOCAL_APPS = [
     'apps.games.andhra_bhar',
     'apps.games.lucky_7',
     'apps.games.teenpatti',
+    'apps.games.rummy',
     'apps.matches',
     'apps.notifications',
 ]
@@ -145,15 +146,42 @@ DATABASES = {
     }
 }
 
+def _check_mysql_connection(host, port, user, password, db_name, timeout=3.0):
+    """Probe MySQL connectivity for clear startup console diagnostics."""
+    try:
+        import pymysql
+        conn = pymysql.connect(
+            host=host,
+            port=int(port),
+            user=user,
+            password=password,
+            database=db_name,
+            connect_timeout=timeout,
+        )
+        conn.close()
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+
+
 if 'test' in sys.argv:
     PASSWORD_HASHERS = [
         'django.contrib.auth.hashers.MD5PasswordHasher',
     ]
 elif os.environ.get('RUN_MAIN') != 'true':
-    print(f"[database] Local MySQL active ({DB_HOST}:{DB_PORT} / {DB_NAME})\n", flush=True)
+    _db_ok, _db_err = _check_mysql_connection(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
+    if _db_ok:
+        print(f"[database] MySQL connection SUCCESS ({DB_HOST}:{DB_PORT} / {DB_NAME})", flush=True)
+    else:
+        print(f"[database] MySQL connection FAILED ({DB_HOST}:{DB_PORT} / {DB_NAME}): {_db_err}", flush=True)
+        if DB_HOST in ('127.0.0.1', 'localhost'):
+            print(
+                "[database] Hint: Start local MySQL with: "
+                "C:\\mydoctor\\mysql\\bin\\mysqld.exe --defaults-file=C:\\gaming\\mysql-gaming.ini",
+                flush=True,
+            )
 
 AUTH_PASSWORD_VALIDATORS = [
-    {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},

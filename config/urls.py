@@ -60,6 +60,7 @@ from apps.agents.views import (
     AgentApproveUserCoinRequestView,
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
+    AgentCommissionListView,
 )
 from apps.users.views import UserGameActivityView
 from apps.wallets.views import (
@@ -78,6 +79,18 @@ from apps.rooms.views import (
     PublicHeroBannersView,
     AdminBannerListCreateView,
     AdminBannerDetailView,
+)
+from apps.games.rummy.views import (
+    RummyJoinRoomView,
+    RummyStartGameView,
+    RummyDrawCardView,
+    RummyDiscardCardView,
+    RummyDeclareGameView,
+    RummyDropGameView,
+    RummyGameStatusView,
+    RummyGameResultView,
+    RummyWalletBalanceView,
+    RummyWalletHistoryView,
 )
 
 
@@ -117,6 +130,31 @@ urlpatterns = [
     # ========================================================================
     path('api/v1/', include('config.api_v1_urls', namespace='v1')),
     path('api/v2/', include('config.api_v2_urls', namespace='v2')),
+
+    # ========================================================================
+    # Real Money Rummy APIs (Direct & Namespaced)
+    # ========================================================================
+    path('api/rummy/', include('apps.games.rummy.urls', namespace='direct-rummy')),
+    path('api/rooms/join', RummyJoinRoomView.as_view(), name='rummy-rooms-join-noslash'),
+    path('api/rooms/join/', RummyJoinRoomView.as_view(), name='rummy-rooms-join'),
+    path('api/game/start', RummyStartGameView.as_view(), name='rummy-game-start-noslash'),
+    path('api/game/start/', RummyStartGameView.as_view(), name='rummy-game-start'),
+    path('api/game/draw-card', RummyDrawCardView.as_view(), name='rummy-game-draw-noslash'),
+    path('api/game/draw-card/', RummyDrawCardView.as_view(), name='rummy-game-draw'),
+    path('api/game/discard-card', RummyDiscardCardView.as_view(), name='rummy-game-discard-noslash'),
+    path('api/game/discard-card/', RummyDiscardCardView.as_view(), name='rummy-game-discard'),
+    path('api/game/declare', RummyDeclareGameView.as_view(), name='rummy-game-declare-noslash'),
+    path('api/game/declare/', RummyDeclareGameView.as_view(), name='rummy-game-declare'),
+    path('api/game/drop', RummyDropGameView.as_view(), name='rummy-game-drop-noslash'),
+    path('api/game/drop/', RummyDropGameView.as_view(), name='rummy-game-drop'),
+    path('api/game/status', RummyGameStatusView.as_view(), name='rummy-game-status-noslash'),
+    path('api/game/status/', RummyGameStatusView.as_view(), name='rummy-game-status'),
+    path('api/game/result', RummyGameResultView.as_view(), name='rummy-game-result-noslash'),
+    path('api/game/result/', RummyGameResultView.as_view(), name='rummy-game-result'),
+    path('api/wallet/balance', RummyWalletBalanceView.as_view(), name='rummy-wallet-balance-noslash'),
+    path('api/wallet/balance/', RummyWalletBalanceView.as_view(), name='rummy-wallet-balance'),
+    path('api/wallet/history', RummyWalletHistoryView.as_view(), name='rummy-wallet-history-noslash'),
+    path('api/wallet/history/', RummyWalletHistoryView.as_view(), name='rummy-wallet-history'),
 
     # ========================================================================
     # Direct Andhra Bhar Game Endpoints
@@ -211,6 +249,7 @@ urlpatterns = [
     path('api/agent/user-coin-requests/<str:request_id>/approve/', AgentApproveUserCoinRequestView.as_view(), name='agent-user-coin-requests-approve-direct'),
     path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-direct'),
     path('api/agent/seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token-direct'),
+    path('api/agent/commissions/', AgentCommissionListView.as_view(), name='agent-commissions-direct'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-direct'),
 
     # User Authentication & Profile Endpoints (/api/user/...)

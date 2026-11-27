@@ -1,0 +1,35 @@
+"""
+URL Routing for Real Money Rummy (`/api/rummy/...`).
+Top-level exact aliases (`/api/rooms/join`, `/api/game/start`, etc.) are also wired in config/urls.py.
+"""
+from django.urls import path
+from .views import (
+    RummyDeclareGameView,
+    RummyDiscardCardView,
+    RummyDrawCardView,
+    RummyDropGameView,
+    RummyGameResultView,
+    RummyGameStatusView,
+    RummyJoinRoomView,
+    RummyRoomListView,
+    RummyStartGameView,
+    RummyWalletBalanceView,
+    RummyWalletHistoryView,
+)
+
+app_name = 'rummy'
+
+urlpatterns = [
+    path('rooms/', RummyRoomListView.as_view(), name='rooms-list'),
+    path('rooms/join/', RummyJoinRoomView.as_view(), name='rooms-join'),
+    path('game/start/', RummyStartGameView.as_view(), name='game-start'),
+    path('game/draw-card/', RummyDrawCardView.as_view(), name='game-draw-card'),
+    path('game/discard-card/', RummyDiscardCardView.as_view(), name='game-discard-card'),
+    path('game/declare/', RummyDeclareGameView.as_view(), name='game-declare'),
+    path('game/drop/', RummyDropGameView.as_view(), name='game-drop'),
+    path('game/status/', RummyGameStatusView.as_view(), name='game-status'),
+    path('game/result/', RummyGameResultView.as_view(), name='game-result'),
+    path('wallet/balance/', RummyWalletBalanceView.as_view(), name='wallet-balance'),
+    path('wallet/history/', RummyWalletHistoryView.as_view(), name='wallet-history'),
+]
+

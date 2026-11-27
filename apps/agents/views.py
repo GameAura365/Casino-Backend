@@ -783,10 +783,20 @@ class AgentAuthChangePasswordView(APIView):
                 status_code=status.HTTP_200_OK
             )
         except DjangoValidationError as e:
+            err_detail = (
+                e.message_dict
+                if hasattr(e, 'message_dict')
+                else ({"new_password": e.messages} if hasattr(e, 'messages') else str(e))
+            )
+            first_msg = (
+                e.messages[0]
+                if hasattr(e, 'messages') and e.messages
+                else "Password update failed."
+            )
             return standard_response(
                 success=False,
-                message="Password update failed.",
-                errors=e.message_dict if hasattr(e, 'message_dict') else str(e),
+                message=first_msg,
+                errors=err_detail,
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -1837,3 +1847,32 @@ class AgentRejectUserCoinRequestView(APIView):
                 errors={"error": str(e)},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
+
+
+class AgentCommissionListView(APIView):
+    """
+    Agent Commission Earnings Report:
+    GET /api/agent/commissions/
+    Returns summary, per-user commission breakdown, per-game commission breakdown,
+    and paginated commission ledger entries from downline user wins.
+    """
+    permission_classes = [IsAgentRole]
+
+    def get(self, request):
+        from .commission_service import AgentCommissionService
+        data = AgentCommissionService.get_agent_commission_report(
+            agent_user=request.user,
+            date_range=request.query_params.get('date_range', 'all'),
+            game=request.query_params.get('game', 'all'),
+            search=request.query_params.get('search', ''),
+            sort_by=request.query_params.get('sort_by', 'date'),
+            sort_order=request.query_params.get('sort_order', 'desc'),
+            page=request.query_params.get('page', 1),
+            page_size=request.query_params.get('page_size', 10),
+        )
+        return standard_response(
+            success=True,
+            message="Agent commission report retrieved successfully.",
+            data=data,
+            status_code=status.HTTP_200_OK,
+        )

@@ -589,8 +589,9 @@ class AgentService:
         if old_password and not agent_user.check_password(old_password):
             raise ValidationError({"old_password": "The current password entered is incorrect."})
 
-        # Validate password using Django password validation
-        validate_password(new_password, user=agent_user)
+        # Validate strength (min 8 chars, at least 1 letter & 1 digit) without blocking similarity to email/username
+        if len(new_password) < 8 or not any(c.isdigit() for c in new_password) or not any(c.isalpha() for c in new_password):
+            raise ValidationError({"new_password": "Password must be at least 8 characters and contain at least one letter and one number."})
 
         # Check not identical
         if agent_user.check_password(new_password):

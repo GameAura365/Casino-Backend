@@ -147,3 +147,215 @@ class AgentCommissionService:
             'user_wallet': user_wallet,
         }
 
+    @staticmethod
+    def _resolve_game_name(reference_id: str, description: str) -> str:
+        ref = (reference_id or '').upper()
+        desc = (description or '').upper()
+        if ref.startswith('AB-') or 'ANDAR' in desc or 'ANDHRA' in desc:
+            return 'Andar Bahar'
+        if ref.startswith('DT-') or 'DRAGON' in desc:
+            return 'Dragon Tiger'
+        if ref.startswith('TP-') or 'TEEN' in desc:
+            return 'Teen Patti'
+        if ref.startswith('L7') or ref.startswith('LUCKY') or 'LUCKY' in desc:
+            return 'Lucky 7'
+        if ref.startswith('RUMMY') or 'RUMMY' in desc:
+            return 'Rummy'
+        return 'Casino Game'
+
+    @staticmethod
+    def _parse_rate(description: str, default_rate: Decimal) -> float:
+        import re
+        match = re.search(r'Agent\s+([\d.]+)%\s+win\s+commission', description or '', re.IGNORECASE)
+        if match:
+            try:
+                return float(match.group(1))
+            except ValueError:
+                pass
+        return float(default_rate)
+
+    @classmethod
+    def get_agent_commission_report(
+        cls,
+        agent_user,
+        date_range: str = 'all',
+        game: str = 'all',
+        search: str = '',
+        sort_by: str = 'date',
+        sort_order: str = 'desc',
+        page: int = 1,
+        page_size: int = 10,
+    ) -> dict:
+        """
+        Aggregate real agent commission earnings from downline player wins:
+        - Time-window summary (total, today, this_week, this_month)
+        - Per-user breakdown (by_user)
+        - Per-game breakdown (by_game)
+        - Filtered, sorted, paginated ledger rows (results)
+        """
+        from datetime import timedelta
+        from django.utils import timezone
+
+        agent_profile = AgentProfile.objects.filter(user=agent_user).first()
+        default_rate = agent_profile.commission_percentage if agent_profile else Decimal('0.00')
+
+        qs = (
+            WalletTransaction.objects
+            .select_related('performed_by')
+            .filter(
+                user=agent_user,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                category=WalletTransaction.Category.AGENT_TRANSFER,
+                description__icontains='win commission',
+            )
+            .order_by('-created_at')
+        )
+
+        now = timezone.now()
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_start = today_start - timedelta(days=today_start.weekday())
+        month_start = today_start.replace(day=1)
+
+        total = Decimal('0.00')
+        today = Decimal('0.00')
+        this_week = Decimal('0.00')
+        this_month = Decimal('0.00')
+
+        by_user_map = {}
+        by_game_map = {}
+        all_rows = []
+        games_set = set()
+
+        for tx in qs:
+            amt = tx.amount or Decimal('0.00')
+            total += amt
+            if tx.created_at >= today_start:
+                today += amt
+            if tx.created_at >= week_start:
+                this_week += amt
+            if tx.created_at >= month_start:
+                this_month += amt
+
+            player = tx.performed_by
+            p_id = str(player.id) if player else 'unknown'
+            p_username = player.username if player else 'Player'
+            p_name = (
+                f"{player.first_name} {player.last_name}".strip() or p_username
+                if player
+                else 'Player'
+            )
+            game_name = cls._resolve_game_name(tx.reference_id, tx.description)
+            games_set.add(game_name)
+            rate = cls._parse_rate(tx.description, default_rate)
+
+            # Per-user aggregation
+            if p_id not in by_user_map:
+                by_user_map[p_id] = {
+                    'user_id': p_id,
+                    'username': p_username,
+                    'name': p_name,
+                    'total_commission': Decimal('0.00'),
+                    'wins_count': 0,
+                    'last_earned_at': tx.created_at.isoformat(),
+                }
+            by_user_map[p_id]['total_commission'] += amt
+            by_user_map[p_id]['wins_count'] += 1
+
+            # Per-game aggregation
+            if game_name not in by_game_map:
+                by_game_map[game_name] = {
+                    'game': game_name,
+                    'total_commission': Decimal('0.00'),
+                    'wins_count': 0,
+                    'last_earned_at': tx.created_at.isoformat(),
+                }
+            by_game_map[game_name]['total_commission'] += amt
+            by_game_map[game_name]['wins_count'] += 1
+
+            all_rows.append({
+                'id': str(tx.id),
+                'date': tx.created_at.isoformat(),
+                'created_at_dt': tx.created_at,
+                'user_id': p_id,
+                'user_name': p_name,
+                'username': p_username,
+                'game': game_name,
+                'reference_id': tx.reference_id or '',
+                'commission_rate': rate,
+                'commission_earned': float(amt),
+                'description': tx.description,
+            })
+
+        # Filter rows
+        filtered = all_rows
+        if date_range == 'today':
+            filtered = [r for r in filtered if r['created_at_dt'] >= today_start]
+        elif date_range == 'week':
+            filtered = [r for r in filtered if r['created_at_dt'] >= week_start]
+        elif date_range == 'month':
+            filtered = [r for r in filtered if r['created_at_dt'] >= month_start]
+
+        if game and game.lower() != 'all':
+            filtered = [r for r in filtered if r['game'].lower() == game.lower()]
+
+        if search:
+            q = search.strip().lower()
+            filtered = [
+                r for r in filtered
+                if q in r['user_name'].lower()
+                or q in r['username'].lower()
+                or q in r['game'].lower()
+                or q in r['reference_id'].lower()
+            ]
+
+        reverse = (sort_order or 'desc').lower() != 'asc'
+        if sort_by in ('commissionEarned', 'commission_earned'):
+            filtered.sort(key=lambda r: r['commission_earned'], reverse=reverse)
+        else:
+            filtered.sort(key=lambda r: r['created_at_dt'], reverse=reverse)
+
+        total_count = len(filtered)
+        page_size = max(1, min(int(page_size or 10), 100))
+        total_pages = max(1, (total_count + page_size - 1) // page_size)
+        page = max(1, min(int(page or 1), total_pages))
+        start = (page - 1) * page_size
+        page_rows = [
+            {k: v for k, v in row.items() if k != 'created_at_dt'}
+            for row in filtered[start:start + page_size]
+        ]
+
+        by_user = sorted(
+            [
+                {**u, 'total_commission': float(u['total_commission'])}
+                for u in by_user_map.values()
+            ],
+            key=lambda x: x['total_commission'],
+            reverse=True,
+        )
+        by_game = sorted(
+            [
+                {**g, 'total_commission': float(g['total_commission'])}
+                for g in by_game_map.values()
+            ],
+            key=lambda x: x['total_commission'],
+            reverse=True,
+        )
+
+        return {
+            'summary': {
+                'total': float(total),
+                'today': float(today),
+                'this_week': float(this_week),
+                'this_month': float(this_month),
+                'commission_rate': float(default_rate),
+            },
+            'by_user': by_user,
+            'by_game': by_game,
+            'available_games': sorted(games_set),
+            'results': page_rows,
+            'total_count': total_count,
+            'page': page,
+            'page_size': page_size,
+            'total_pages': total_pages,
+        }
+

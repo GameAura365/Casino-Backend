@@ -132,3 +132,35 @@ class AgentWinCommissionTests(TestCase):
         self.assertEqual(res['net_user_payout'], Decimal('200.00'))
         solo_wallet.refresh_from_db()
         self.assertEqual(solo_wallet.available_coins, Decimal('700.00'))
+
+    def test_agent_commission_report_api_by_user_and_by_game(self):
+        from rest_framework.test import APIClient
+
+        AgentCommissionService.distribute_win_with_commission(
+            user=self.player,
+            gross_payout=Decimal('200.00'),
+            reference_id='DT-ROUND-101',
+            description='Dragon Tiger Win',
+        )
+        AgentCommissionService.distribute_win_with_commission(
+            user=self.player,
+            gross_payout=Decimal('100.00'),
+            reference_id='AB-WIN-202',
+            description='Andar Bahar Win',
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.agent_user)
+        resp = client.get('/api/agent/commissions/')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.data['data']
+        self.assertEqual(data['summary']['total'], 30.0)
+        self.assertEqual(len(data['by_user']), 1)
+        self.assertEqual(data['by_user'][0]['username'], self.player.username)
+        self.assertEqual(data['by_user'][0]['total_commission'], 30.0)
+        self.assertEqual(data['by_user'][0]['wins_count'], 2)
+
+        games = {g['game']: g for g in data['by_game']}
+        self.assertEqual(games['Dragon Tiger']['total_commission'], 20.0)
+        self.assertEqual(games['Andar Bahar']['total_commission'], 10.0)
+        self.assertEqual(len(data['results']), 2)

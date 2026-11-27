@@ -36,6 +36,7 @@ from .views import (
     AgentApproveUserCoinRequestView,
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
+    AgentCommissionListView,
 )
 from apps.accounts.views import (
     AgentPasswordResetRequestListView,
@@ -143,4 +144,7 @@ urlpatterns = [
 
     # 7.3 Seamless Token Recovery for Active Agent Sessions
     path('seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token'),
+
+    # 7.4 Agent Commission Earnings Report (Per-User & Per-Game)
+    path('commissions/', AgentCommissionListView.as_view(), name='agent-commissions'),
 ]
