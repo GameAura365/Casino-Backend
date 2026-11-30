@@ -5,7 +5,7 @@ Enforces role-based permissions, services separation, and strict downline isolat
 import uuid
 from decimal import Decimal
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -20,7 +20,13 @@ from rest_framework.views import APIView
 from .models import AgentProfile, AgentCoinRequest, AgentPasswordResetRequest, AgentSession
 from .services import AgentService, AgentCoinPurchaseService
 from apps.wallets.models import CoinPurchaseRequest, CoinSellingRequest, Wallet, WalletTransaction
-from apps.wallets.services import WalletService, UserCoinPurchaseService, UserCoinSellingService
+from apps.wallets.services import (
+    WalletService,
+    UserCoinPurchaseService,
+    UserCoinSellingService,
+    get_purchase_request,
+    get_selling_request,
+)
 from .serializers import (
     AdminCreateAgentSerializer,
     AdminUpdateAgentSerializer,
@@ -63,6 +69,20 @@ def standard_response(success=True, message="", data=None, errors=None, status_c
     if errors is not None:
         payload["errors"] = errors
     return Response(payload, status=status_code)
+
+
+def guarded_service_error(exc, action="process"):
+    """Map service-layer exceptions to a consistent API error envelope."""
+    errors = exc.message_dict if hasattr(exc, 'message_dict') else (
+        exc.detail if hasattr(exc, 'detail') else str(exc)
+    )
+    code = status.HTTP_403_FORBIDDEN if isinstance(exc, (DjangoPermissionDenied, PermissionDenied)) else status.HTTP_400_BAD_REQUEST
+    return standard_response(
+        success=False,
+        message=f"Failed to {action} request.",
+        errors=errors,
+        status_code=code,
+    )
 
 
 class StandardResultsSetPagination(PageNumberPagination):
@@ -619,30 +639,52 @@ AgentLoginView = AgentAuthLoginView
 
 class SeamlessAgentTokenView(APIView):
     """
-    Seamless Token Generation for Active Agent Sessions:
-    Upgrades an active browser agent session to valid SimpleJWT access and refresh tokens.
-    Prevents repeated login prompts when tokens expire or server restarts.
+    Refreshes JWTs for an already authenticated agent/admin session.
+
+    Anonymous callers are never issued tokens. Any identifier supplied in the
+    body may only confirm the authenticated account - it can never select a
+    different (or the first) agent. Deactivated/suspended accounts are blocked.
     API: POST /api/agent/seamless-token/
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        username = request.data.get('username', '').strip()
-        user_id = request.data.get('user_id')
+        user = request.user
 
-        user = None
-        if user_id:
-            user = User.objects.filter(id=user_id, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
-        if not user and username:
-            user = User.objects.filter(username__iexact=username, role__in=[User.Role.AGENT, User.Role.ADMIN], is_active=True).first()
-        if not user and not user_id and not username:
-            user = User.objects.filter(role=User.Role.AGENT, is_active=True).order_by('id').first()
-
-        if not user:
+        if user.role not in (User.Role.AGENT, User.Role.ADMIN):
             return standard_response(
                 success=False,
-                message="Matching active agent account not found.",
-                status_code=status.HTTP_404_NOT_FOUND
+                message="Only agent or administrator accounts can request agent tokens.",
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+
+        # Optional identifiers are validated only when they match the authenticated user.
+        username = (request.data.get('username') or '').strip()
+        user_id = request.data.get('user_id')
+        if user_id is not None and str(user_id) != str(user.id):
+            return standard_response(
+                success=False,
+                message="Identifier does not match the authenticated account.",
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+        if username and username.lower() != (user.username or '').lower():
+            return standard_response(
+                success=False,
+                message="Identifier does not match the authenticated account.",
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+
+        agent_profile = getattr(user, 'agent_profile', None)
+        if (not user.is_active or (
+            agent_profile is not None and (
+                not agent_profile.is_active
+                or agent_profile.status in (AgentProfile.Status.SUSPENDED, AgentProfile.Status.INACTIVE)
+            )
+        )):
+            return standard_response(
+                success=False,
+                message="This agent account is deactivated or suspended. Please contact platform administrator.",
+                status_code=status.HTTP_401_UNAUTHORIZED
             )
 
         from rest_framework_simplejwt.tokens import RefreshToken
@@ -1597,205 +1639,86 @@ class AgentUserCoinRequestsView(APIView):
 
 class AgentApproveUserCoinRequestView(APIView):
     """
-    Agent approves a player coin request (Buy or Sell):
-    - BUY: Agent wallet debited, User wallet credited.
-    - SELL: User reserved coins transferred to Agent wallet.
-    - Both balances and transaction ledgers updated atomically.
+    Approves a player's buy/sell request through the guarded wallet services.
+
+    Wallet mutations are never performed in the view: the services hold row
+    locks, enforce status guards and agent isolation, and write immutable
+    ledger entries, so this endpoint cannot double-credit a player.
     """
     permission_classes = [IsAgentRole]
 
     def post(self, request, request_id):
-        agent_remarks = (request.data.get('agent_remarks') or request.data.get('notes') or '').strip()
+        agent_remarks = (request.data.get('agent_remarks') or request.data.get('notes') or '').strip() or "Approved by Agent"
         payment_reference = (request.data.get('payment_reference') or '').strip()
-
         req_str = str(request_id).strip()
 
-        # Check if it's a Buy request
-        is_buy = req_str.startswith('UPR-') or CoinPurchaseRequest.objects.filter(request_id__iexact=req_str).exists() or (req_str.isdigit() and CoinPurchaseRequest.objects.filter(id=int(req_str)).exists())
+        service_errors = (DjangoValidationError, ValidationError, DjangoPermissionDenied, PermissionDenied)
 
-        try:
-            with transaction.atomic():
-                if is_buy:
-                    if req_str.isdigit():
-                        coin_req = CoinPurchaseRequest.objects.select_for_update().select_related('user', 'agent').filter(id=int(req_str)).first()
-                    else:
-                        coin_req = CoinPurchaseRequest.objects.select_for_update().select_related('user', 'agent').filter(request_id__iexact=req_str).first()
+        # Player buying coins from the agent.
+        if get_purchase_request(req_str) is not None:
+            try:
+                coin_req, s_tx, r_tx = UserCoinPurchaseService.approve_purchase_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    agent_remarks=agent_remarks,
+                )
+            except service_errors as e:
+                return guarded_service_error(e, action="approve")
 
-                    if not coin_req:
-                        return standard_response(
-                            success=False,
-                            message=f"Purchase request '{req_str}' not found.",
-                            status_code=status.HTTP_404_NOT_FOUND
-                        )
-
-                    req_amount = Decimal(str(coin_req.amount))
-                    agent_wallet = WalletService.get_or_create_wallet(request.user)
-                    user_wallet = WalletService.get_or_create_wallet(coin_req.user)
-
-                    # Player buying coins -> Agent is SELLING coins:
-                    # Agent wallet MUST have sufficient coins to deduct (-), and Player wallet gets coins added (+)
-                    if agent_wallet.available_coins < req_amount:
-                        return standard_response(
-                            success=False,
-                            message=f"Insufficient wallet balance. You have {agent_wallet.available_coins} coins, but this request requires {req_amount} coins.",
-                            status_code=status.HTTP_400_BAD_REQUEST
-                        )
-
-                    agent_avail_before = agent_wallet.available_coins
-                    agent_wallet.available_coins -= req_amount
-                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
-
-                    user_avail_before = user_wallet.available_coins
-                    user_wallet.available_coins += req_amount
-                    user_wallet.save(update_fields=['available_coins', 'updated_at'])
-
-                    # Double-entry ledger audit records
-                    WalletTransaction.objects.create(
-                        wallet=agent_wallet,
-                        user=request.user,
-                        transaction_type=WalletTransaction.TransactionType.DEBIT,
-                        category=WalletTransaction.Category.AGENT_TRANSFER,
-                        amount=req_amount,
-                        available_balance_before=agent_avail_before,
-                        available_balance_after=agent_wallet.available_coins,
-                        locked_balance_before=agent_wallet.locked_coins,
-                        locked_balance_after=agent_wallet.locked_coins,
-                        description=f"Coin Transfer to player {coin_req.user.username} ({coin_req.request_id})" + (f": {agent_remarks}" if agent_remarks else ""),
-                        reference_id=coin_req.request_id,
-                        performed_by=request.user
-                    )
-                    WalletTransaction.objects.create(
-                        wallet=user_wallet,
-                        user=coin_req.user,
-                        transaction_type=WalletTransaction.TransactionType.CREDIT,
-                        category=WalletTransaction.Category.DEPOSIT,
-                        amount=req_amount,
-                        available_balance_before=user_avail_before,
-                        available_balance_after=user_wallet.available_coins,
-                        locked_balance_before=user_wallet.locked_coins,
-                        locked_balance_after=user_wallet.locked_coins,
-                        description=f"Coin Purchase from agent {request.user.username} ({coin_req.request_id})",
-                        reference_id=coin_req.request_id,
-                        performed_by=request.user
-                    )
-
-                    coin_req.status = CoinPurchaseRequest.Status.APPROVED
-                    coin_req.agent = request.user
-                    coin_req.agent_remarks = agent_remarks or "Approved by Agent"
-                    coin_req.verified_at = timezone.now()
-                    coin_req.save(update_fields=['status', 'agent', 'agent_remarks', 'verified_at', 'updated_at'])
-
-                    return standard_response(
-                        success=True,
-                        message=f"Sell request {coin_req.request_id} approved. Successfully deducted {coin_req.amount} coins from agent wallet and transferred to player.",
-                        data={
-                            "request_id": coin_req.request_id,
-                            "type": "SELL",
-                            "status": "Approved",
-                            "transferred_coins": str(coin_req.amount),
-                            "agent_available_balance": str(agent_wallet.available_coins),
-                            "user_available_balance": str(user_wallet.available_coins),
-                        },
-                        status_code=status.HTTP_200_OK
-                    )
-                else:
-                    # Sell request (Player selling coins -> Agent is BUYING coins)
-                    if req_str.isdigit():
-                        selling_req = CoinSellingRequest.objects.select_for_update().select_related('user', 'agent').filter(id=int(req_str)).first()
-                    else:
-                        selling_req = CoinSellingRequest.objects.select_for_update().select_related('user', 'agent').filter(request_id__iexact=req_str).first()
-
-                    if not selling_req:
-                        return standard_response(
-                            success=False,
-                            message=f"Selling request '{req_str}' not found.",
-                            status_code=status.HTTP_404_NOT_FOUND
-                        )
-
-                    req_amount = Decimal(str(selling_req.amount))
-                    agent_wallet = WalletService.get_or_create_wallet(request.user)
-                    user_wallet = WalletService.get_or_create_wallet(selling_req.user)
-
-                    # Player selling coins -> Agent BUYING coins:
-                    # Deduct player coins (locked or available) and ADD (+) coins to agent wallet
-                    user_avail_before = user_wallet.available_coins
-                    user_lock_before = user_wallet.locked_coins
-                    if user_wallet.locked_coins >= req_amount:
-                        user_wallet.locked_coins -= req_amount
-                    else:
-                        user_wallet.available_coins = max(Decimal('0'), user_wallet.available_coins - req_amount)
-                    user_wallet.save(update_fields=['available_coins', 'locked_coins', 'updated_at'])
-
-                    agent_avail_before = agent_wallet.available_coins
-                    agent_wallet.available_coins += req_amount
-                    agent_wallet.save(update_fields=['available_coins', 'updated_at'])
-
-                    # Double-entry ledger audit records
-                    WalletTransaction.objects.create(
-                        wallet=user_wallet,
-                        user=selling_req.user,
-                        transaction_type=WalletTransaction.TransactionType.DEBIT,
-                        category=WalletTransaction.Category.WITHDRAWAL,
-                        amount=req_amount,
-                        available_balance_before=user_avail_before,
-                        available_balance_after=user_wallet.available_coins,
-                        locked_balance_before=user_lock_before,
-                        locked_balance_after=user_wallet.locked_coins,
-                        description=f"Coin Sale payout from agent {request.user.username} ({selling_req.request_id})",
-                        reference_id=selling_req.request_id,
-                        performed_by=request.user
-                    )
-                    WalletTransaction.objects.create(
-                        wallet=agent_wallet,
-                        user=request.user,
-                        transaction_type=WalletTransaction.TransactionType.CREDIT,
-                        category=WalletTransaction.Category.AGENT_TRANSFER,
-                        amount=req_amount,
-                        available_balance_before=agent_avail_before,
-                        available_balance_after=agent_wallet.available_coins,
-                        locked_balance_before=agent_wallet.locked_coins,
-                        locked_balance_after=agent_wallet.locked_coins,
-                        description=f"Acquired coins from player {selling_req.user.username} ({selling_req.request_id})" + (f": {agent_remarks}" if agent_remarks else ""),
-                        reference_id=selling_req.request_id,
-                        performed_by=request.user
-                    )
-
-                    selling_req.status = CoinSellingRequest.Status.PAYMENT_COMPLETED
-                    selling_req.agent = request.user
-                    selling_req.agent_remarks = agent_remarks or "Approved by Agent"
-                    selling_req.payment_reference = payment_reference
-                    selling_req.approved_at = timezone.now()
-                    selling_req.payment_confirmed_at = timezone.now()
-                    selling_req.save(update_fields=['status', 'agent', 'agent_remarks', 'payment_reference', 'approved_at', 'payment_confirmed_at', 'updated_at'])
-
-                    return standard_response(
-                        success=True,
-                        message=f"Buy request {selling_req.request_id} approved. Successfully added {selling_req.amount} coins to agent wallet.",
-                        data={
-                            "request_id": selling_req.request_id,
-                            "type": "BUY",
-                            "status": "Approved",
-                            "acquired_coins": str(selling_req.amount),
-                            "agent_available_balance": str(agent_wallet.available_coins),
-                            "user_available_balance": str(user_wallet.available_coins),
-                        },
-                        status_code=status.HTTP_200_OK
-                    )
-        except (DjangoValidationError, ValidationError, PermissionDenied) as e:
-            err = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else str(e))
+            agent_wallet = WalletService.get_or_create_wallet(request.user)
+            player_wallet = WalletService.get_or_create_wallet(coin_req.user)
             return standard_response(
-                success=False,
-                message="Failed to approve request.",
-                errors=err,
-                status_code=status.HTTP_400_BAD_REQUEST
+                success=True,
+                message=f"Sell request {coin_req.request_id} approved. Successfully deducted {coin_req.amount} coins from agent wallet and transferred to player.",
+                data={
+                    "request_id": coin_req.request_id,
+                    "type": "SELL",
+                    "status": "Approved",
+                    "transferred_coins": str(coin_req.amount),
+                    "agent_debit_transaction_id": str(s_tx.tx_id),
+                    "player_credit_transaction_id": str(r_tx.tx_id),
+                    "agent_available_balance": str(agent_wallet.available_coins),
+                    "user_available_balance": str(player_wallet.available_coins),
+                },
+                status_code=status.HTTP_200_OK,
             )
-        except Exception as e:
+
+        # Player selling coins to the agent.
+        if get_selling_request(req_str) is not None:
+            try:
+                selling_req, s_tx, r_tx = UserCoinSellingService.approve_selling_request(
+                    request_id=req_str,
+                    agent_user=request.user,
+                    payment_reference=payment_reference,
+                    payment_proof=request.FILES.get('payment_proof'),
+                    agent_remarks=agent_remarks,
+                )
+            except service_errors as e:
+                return guarded_service_error(e, action="approve")
+
+            agent_wallet = WalletService.get_or_create_wallet(request.user)
+            player_wallet = WalletService.get_or_create_wallet(selling_req.user)
             return standard_response(
-                success=False,
-                message="Approval error.",
-                errors={"error": str(e)},
-                status_code=status.HTTP_400_BAD_REQUEST
+                success=True,
+                message=f"Buy request {selling_req.request_id} approved. Successfully added {selling_req.amount} coins to agent wallet.",
+                data={
+                    "request_id": selling_req.request_id,
+                    "type": "BUY",
+                    "status": "Approved",
+                    "acquired_coins": str(selling_req.amount),
+                    "player_debit_transaction_id": str(s_tx.tx_id),
+                    "agent_credit_transaction_id": str(r_tx.tx_id),
+                    "agent_available_balance": str(agent_wallet.available_coins),
+                    "user_available_balance": str(player_wallet.available_coins),
+                },
+                status_code=status.HTTP_200_OK,
             )
+
+        return standard_response(
+            success=False,
+            message=f"Coin request '{req_str}' not found.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
 
 
 class AgentRejectUserCoinRequestView(APIView):
@@ -1810,7 +1733,7 @@ class AgentRejectUserCoinRequestView(APIView):
         reason = (request.data.get('reason') or request.data.get('agent_remarks') or request.data.get('notes') or 'Declined by agent operator.').strip()
         req_str = str(request_id).strip()
 
-        is_buy = req_str.startswith('UPR-') or CoinPurchaseRequest.objects.filter(request_id__iexact=req_str).exists() or (req_str.isdigit() and CoinPurchaseRequest.objects.filter(id=int(req_str)).exists())
+        is_buy = get_purchase_request(req_str) is not None
 
         try:
             if is_buy:
@@ -1836,21 +1759,8 @@ class AgentRejectUserCoinRequestView(APIView):
                 },
                 status_code=status.HTTP_200_OK
             )
-        except (DjangoValidationError, ValidationError, PermissionDenied) as e:
-            err = e.message_dict if hasattr(e, 'message_dict') else (e.detail if hasattr(e, 'detail') else str(e))
-            return standard_response(
-                success=False,
-                message="Failed to reject request.",
-                errors=err,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-        except Exception as e:
-            return standard_response(
-                success=False,
-                message="Rejection error.",
-                errors={"error": str(e)},
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
+        except (DjangoValidationError, ValidationError, DjangoPermissionDenied, PermissionDenied) as e:
+            return guarded_service_error(e, action="reject")
 
 
 class AgentCommissionListView(APIView):
@@ -1907,5 +1817,66 @@ class AdminCommissionListView(APIView):
             success=True,
             message="Admin commission report retrieved successfully.",
             data=data,
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AgentUserChangePasswordView(APIView):
+    """
+    Agent directly changes password for one of their downline players:
+    POST /api/agent/users/<user_id>/change-password/
+    """
+    permission_classes = [IsAgentRole]
+
+    def post(self, request, user_id):
+        from apps.accounts.models import PasswordResetRequest
+        try:
+            target_user = AgentService.get_agent_downline_user_by_id(request.user, user_id)
+        except PermissionDenied as exc:
+            return standard_response(
+                success=False,
+                message=str(exc),
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        new_password = (request.data.get('new_password') or request.data.get('password') or '').strip()
+        confirm_password = (request.data.get('confirm_password') or '').strip()
+
+        if not new_password or len(new_password) < 8 or not any(c.isdigit() for c in new_password) or not any(c.isalpha() for c in new_password):
+            return standard_response(
+                success=False,
+                message="Password must be at least 8 characters with at least one letter and one number.",
+                errors={"new_password": ["Password must be at least 8 characters with at least one letter and one number."]},
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if confirm_password and new_password != confirm_password:
+            return standard_response(
+                success=False,
+                message="Passwords do not match.",
+                errors={"confirm_password": ["Passwords do not match."]},
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        target_user.set_password(new_password)
+        target_user.must_change_password = True
+        target_user.is_first_login = True
+        target_user.save(update_fields=['password', 'must_change_password', 'is_first_login', 'updated_at'])
+
+        # Resolve any pending forgot-password requests for this user
+        PasswordResetRequest.objects.filter(
+            user=target_user,
+            agent=request.user,
+            status=PasswordResetRequest.Status.PENDING,
+        ).update(status=PasswordResetRequest.Status.COMPLETED, resolved_at=timezone.now())
+
+        return standard_response(
+            success=True,
+            message=f"Password updated for '{target_user.username}'. User will be prompted to set a new password after login.",
+            data={
+                "user_id": target_user.id,
+                "username": target_user.username,
+                "must_change_password": True,
+            },
             status_code=status.HTTP_200_OK,
         )

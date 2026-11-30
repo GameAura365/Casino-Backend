@@ -1,6 +1,7 @@
 """
 Repository Layer for Enterprise Teen Patti.
 """
+import hashlib
 from typing import Optional, List
 from ..models import (
     TeenPattiRoom,
@@ -60,10 +61,45 @@ class TeenPattiRepository:
         return list(qs.select_related('user').order_by('seat_number'))
 
     @staticmethod
-    def check_idempotency(idempotency_key: Optional[str]) -> Optional[TeenPattiBet]:
+    def scope_idempotency_key(
+        idempotency_key: Optional[str],
+        user=None,
+        round_id: Optional[int] = None,
+    ) -> Optional[str]:
+        """
+        Idempotency keys are private to a player (and round), never global.
+        A second player reusing the same key must not receive the first player's
+        bet response. Keys are kept short enough for the model's 100-char column.
+        """
         if not idempotency_key:
             return None
-        return TeenPattiBet.objects.filter(idempotency_key=idempotency_key).first()
+        user_id = getattr(user, 'id', None) or 0
+        prefix = f"u{user_id}|r{round_id if round_id is not None else '*'}|"
+        raw = f"{prefix}{idempotency_key}"
+        if len(raw) <= 100:
+            return raw
+        digest = hashlib.sha1(f"{user_id}|{round_id}|{idempotency_key}".encode()).hexdigest()
+        return f"{prefix}{digest}"[:100]
+
+    @classmethod
+    def check_idempotency(
+        cls,
+        idempotency_key: Optional[str],
+        user=None,
+        round_id: Optional[int] = None,
+    ) -> Optional[TeenPattiBet]:
+        if not idempotency_key:
+            return None
+        scoped_key = cls.scope_idempotency_key(idempotency_key, user=user, round_id=round_id)
+        qs = TeenPattiBet.objects.filter(idempotency_key=scoped_key)
+        if round_id is None and getattr(user, 'id', None):
+            # place_bet may create the round after the key is supplied, so also
+            # match an earlier key from this same player on any of their rounds.
+            qs = TeenPattiBet.objects.filter(
+                idempotency_key__startswith=f"u{user.id}|",
+                idempotency_key__endswith=f"|{idempotency_key}",
+            )
+        return qs.first()
 
     @staticmethod
     def log_audit(action: str, user=None, round_obj=None, details: dict = None, ip_address: str = None) -> TeenPattiAuditLog:

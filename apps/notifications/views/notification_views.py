@@ -36,6 +36,10 @@ class NotificationMarkReadView(APIView):
         notif = NotificationService.mark_as_read(notification_id, request.user)
         return standard_response(data=NotificationSerializer(notif).data, message="Notification marked as read")
 
+    # Legacy agent panel clients use PATCH on /read/; accept it as an alias.
+    def patch(self, request, notification_id):
+        return self.post(request, notification_id)
+
 
 class NotificationMarkAllReadView(APIView):
     permission_classes = [IsAuthenticated]

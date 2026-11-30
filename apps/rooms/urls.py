@@ -60,7 +60,7 @@ urlpatterns = [
     # ========================================================================
     # Admin Room Management Endpoints (Strictly Restricted to IsAdminRole)
     # ========================================================================
-    path('admin/', AdminMatchRoomListCreateView.as_view(), name='admin-room-list-create'),
+    path('admin/', AdminGameRoomListCreateView.as_view(), name='admin-room-list-create'),
     path('admin/matches/', AdminMatchRoomListCreateView.as_view(), name='admin-match-room-list-create'),
     path('admin/matches/<str:room_id>/simulate-join/', AdminMatchRoomActionView.as_view(), {'action': 'simulate-join'}, name='admin-match-room-simulate-join'),
     path('admin/matches/<str:room_id>/reset-joined/', AdminMatchRoomActionView.as_view(), {'action': 'reset-joined'}, name='admin-match-room-reset-joined'),

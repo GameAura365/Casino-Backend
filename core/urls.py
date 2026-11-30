@@ -56,6 +56,7 @@ from apps.agents.views import (
     SeamlessAgentTokenView,
     AgentCommissionListView,
     AdminCommissionListView,
+    AgentUserChangePasswordView,
 )
 from apps.wallets.views import (
     WalletBalanceView,
@@ -87,7 +88,7 @@ def api_root_view(request):
     return JsonResponse({
         "status": "online",
         "platform": "Multiplayer Coin Gaming Backend API",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "endpoints": {
             "admin": "/admin/",
             "auth": {
@@ -104,7 +105,6 @@ def api_root_view(request):
                 "rooms": "/api/rooms/",
                 "game_sessions": "/api/game-sessions/",
                 "notifications": "/api/notifications/",
-                "payments": "/api/payments/",
             }
         }
     })
@@ -136,7 +136,6 @@ urlpatterns = [
     path('api/rooms/', include('apps.rooms.urls', namespace='rooms')),
     path('api/game-sessions/', include('apps.game_sessions.urls', namespace='game_sessions')),
     path('api/notifications/', include('apps.notifications.urls', namespace='notifications')),
-    path('api/payments/', include('apps.payments.urls', namespace='payments')),
 
     # Admin Authentication & Management API Endpoints
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-root'),
@@ -199,6 +198,7 @@ urlpatterns = [
     path('api/agent/users/<int:user_id>/', AgentUserDetailUpdateView.as_view(), name='agent-user-detail-root'),
     path('api/agent/users/<int:user_id>/status/', AgentUserToggleStatusView.as_view(), name='agent-user-status-root'),
     path('api/agent/users/<int:user_id>/toggle-status/', AgentUserToggleStatusView.as_view(), name='agent-user-toggle-status-root'),
+    path('api/agent/users/<int:user_id>/change-password/', AgentUserChangePasswordView.as_view(), name='agent-user-change-password-root'),
     path('api/agent/coin-requests/', AgentCoinRequestListCreateView.as_view(), name='agent-coin-requests-root'),
     path('api/agent/coin-requests/<str:request_id>/', AgentCoinRequestDetailView.as_view(), name='agent-coin-requests-detail-root'),
     path('api/agent/notifications/', NotificationListView.as_view(), name='agent-notifications-root'),

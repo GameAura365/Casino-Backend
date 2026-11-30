@@ -46,6 +46,8 @@ class DragonTigerBetService:
             raise EntityNotFoundException(message="Active Dragon Tiger room not found.")
 
         amount = validate_bet_amount(bet_amount, min_bet=room.min_bet, max_bet=room.max_bet)
+        from apps.games.services.game_config_guard import GameConfigGuard
+        GameConfigGuard.validate_game_bet('dragon-tiger', amount)
 
         round_obj = DragonTigerRoundRepository.get_by_id(round_id)
         if not round_obj or round_obj.room_id != room.id:
@@ -92,6 +94,8 @@ class DragonTigerBetService:
             raise EntityNotFoundException(message="Active Dragon Tiger room not found.")
 
         amount = validate_bet_amount(bet_amount, min_bet=room.min_bet, max_bet=room.max_bet)
+        from apps.games.services.game_config_guard import GameConfigGuard
+        GameConfigGuard.validate_game_bet('dragon-tiger', amount)
 
         round_obj = DragonTigerRoundRepository.get_by_id(round_id, lock=True)
         if not round_obj or round_obj.room_id != room.id:

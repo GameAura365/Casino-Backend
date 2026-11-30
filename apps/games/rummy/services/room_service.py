@@ -31,6 +31,11 @@ class RummyRoomService:
             raise InvalidGameStateError("This Rummy room is currently closed.")
 
         bet = Decimal(str(bet_amount))
+        from apps.games.services.game_config_guard import GameConfigGuard
+        try:
+            GameConfigGuard.validate_game_bet('rummy', bet)
+        except Exception as exc:
+            raise InvalidBetError(getattr(exc, 'message', str(exc)))
         if bet <= Decimal('0.00') or bet < room.min_bet or bet > room.max_bet:
             raise InvalidBetError(
                 f"Bet amount must be between {room.min_bet} and {room.max_bet} coins."

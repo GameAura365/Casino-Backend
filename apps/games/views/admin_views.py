@@ -51,10 +51,18 @@ class AdminGameDetailView(APIView):
 
     def put(self, request, game_id_or_slug):
         game = GameService.get_game_by_id_or_slug(game_id_or_slug)
-        serializer = GameUpdateSerializer(game, data=request.data, partial=True)
+        payload = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        if 'min_bet' in payload and 'min_entry_coins' not in payload:
+            payload['min_entry_coins'] = payload['min_bet']
+        if 'max_bet' in payload and 'max_entry_coins' not in payload:
+            payload['max_entry_coins'] = payload['max_bet']
+        serializer = GameUpdateSerializer(game, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
         game = GameService.update_game(game, serializer.validated_data)
         return standard_response(data=GameDetailSerializer(game).data, message="Game updated successfully")
+
+    def patch(self, request, game_id_or_slug):
+        return self.put(request, game_id_or_slug)
 
 
 class AdminGameToggleStatusView(APIView):

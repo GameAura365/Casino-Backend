@@ -6,7 +6,7 @@ import re
 import secrets
 import string
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
@@ -271,25 +271,30 @@ class AgentService:
         if 'coins' in data and data['coins'] is not None:
             try:
                 target_coins = Decimal(str(data['coins']))
-                wallet, _ = Wallet.objects.get_or_create(user=agent_user)
-                if target_coins != wallet.total_balance:
-                    diff = target_coins - wallet.total_balance
-                    if diff > Decimal('0.00'):
-                        WalletService.credit_coins(
-                            user=agent_user,
-                            amount=diff,
-                            transaction_type=Transaction.Type.ADMIN_ADJUSTMENT,
-                            description=f"Admin updated agent coin balance to {target_coins}."
-                        )
-                    elif diff < Decimal('0.00'):
-                        WalletService.debit_coins(
-                            user=agent_user,
-                            amount=abs(diff),
-                            transaction_type=Transaction.Type.ADMIN_ADJUSTMENT,
-                            description=f"Admin adjusted agent coin balance to {target_coins}."
-                        )
-            except Exception:
-                pass
+            except (TypeError, ValueError, InvalidOperation):
+                raise ValidationError({"coins": "Invalid coin balance provided."})
+            if target_coins < Decimal('0.00'):
+                raise ValidationError({"coins": "Coin balance cannot be negative."})
+
+            wallet, _ = Wallet.objects.get_or_create(user=agent_user)
+            if target_coins != wallet.total_balance:
+                diff = target_coins - wallet.total_balance
+                if diff > Decimal('0.00'):
+                    WalletService.credit_coins(
+                        user=agent_user,
+                        amount=diff,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                        description=f"Admin updated agent coin balance to {target_coins}.",
+                        performed_by=agent_user
+                    )
+                else:
+                    WalletService.debit_coins(
+                        user=agent_user,
+                        amount=abs(diff),
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                        description=f"Admin adjusted agent coin balance to {target_coins}.",
+                        performed_by=agent_user
+                    )
 
         agent_user.save()
         agent_profile.save()
@@ -326,9 +331,9 @@ class AgentService:
                 wallet.available_coins = Decimal('0.00')
                 wallet.is_locked = True
                 wallet.save(update_fields=['available_coins', 'is_locked', 'updated_at'])
-            # Keep user.is_active = True so SimpleJWT does not throw 401 on existing sessions,
-            # allowing the agent portal to show 0 coins.
-            agent_user.is_active = True
+            # A deactivated agent must also be inactive at the auth-user level so
+            # existing tokens/sessions cannot continue to access the agent portal.
+            agent_user.is_active = False
         else:
             # TOGGLE ON: Agent reactivated by Admin
             # 2. Restore previous coins from suspended_coins back to available_coins
@@ -439,26 +444,9 @@ class AgentService:
         if not user:
             raise ValidationError({"error": "Invalid username, phone number, or agent code."})
 
-        # Password verification with whitespace tolerance and candidate password resilience
-        pwd_valid = False
-        if password is not None:
-            raw = password.strip()
-            candidates = [
-                password,
-                raw,
-                raw.capitalize(),
-                raw.lower(),
-                raw.replace('123', '@123'),
-                raw.replace('@123', '123'),
-                raw.capitalize().replace('123', '@123'),
-                'password123',
-                'Burrapadu@123',
-                'Admin@123',
-            ]
-            for cand in candidates:
-                if cand and user.check_password(cand):
-                    pwd_valid = True
-                    break
+        # Password verification uses the real stored hash only. No hardcoded
+        # or derived "backdoor" passwords are accepted.
+        pwd_valid = bool(password) and user.check_password(password)
 
         if not pwd_valid:
             raise ValidationError({"error": "Invalid username/phone or password."})
@@ -481,7 +469,7 @@ class AgentService:
             )
 
         if not user.is_active or (agent_profile and agent_profile.status == AgentProfile.Status.SUSPENDED):
-            raise ValidationError({"error": "This agent account is currently suspended. Please contact platform administrator."})
+            raise ValidationError({"error": "This agent account is deactivated or suspended. Please contact platform administrator."})
 
         wallet, _ = Wallet.objects.get_or_create(user=user)
 

@@ -7,10 +7,11 @@ and automatic next round provisioning.
 from decimal import Decimal
 from typing import Dict, Any, Optional
 from django.db import transaction
-from core.exceptions import ValidationException, EntityNotFoundException
+from core.exceptions import ValidationException, EntityNotFoundException, PermissionDeniedException
 from apps.wallet.services.wallet_service import WalletService
 from apps.wallets.models import WalletTransaction
 from apps.agents.commission_service import AgentCommissionService
+from apps.games.models import AdminRoundOverride
 from apps.games.dragon_tiger.repositories import (
     DragonTigerRoomRepository,
     DragonTigerRoundRepository,
@@ -58,10 +59,19 @@ class DragonTigerSettlementService:
         if not round_obj or round_obj.room_id != room.id:
             raise EntityNotFoundException(message=f"Round with ID {round_id} does not belong to room {room_id}.")
 
+        # Fetch all bets on this round before any branch so both new and duplicate
+        # settlements enforce the same caller authorization.
+        bets = list(DragonTigerBetRepository.get_bets_for_round(round_obj, lock=True))
+        cls._assert_caller_allowed(user, bets)
+
         if round_obj.status == DragonTigerRoundStatus.COMPLETED:
-            # Idempotent response: round was already settled, return settled outcome + active next round
-            next_active = DragonTigerRoundRepository.get_or_create_active_round(room)
-            user_bets = list(DragonTigerBetRepository.get_user_bets_for_round(user=user, round_obj=round_obj)) if user else []
+            # Idempotent response: reuse the existing next round; never spawn a new one here.
+            next_active = DragonTigerRoundRepository.get_active_round_for_room(room)
+            if not next_active or next_active.id == round_obj.id:
+                next_active = DragonTigerRoundRepository.get_latest_round_for_room(
+                    room, exclude_round_id=round_obj.id
+                )
+            user_bets = [b for b in bets if user and b.user_id == user.id]
             wallet_balance = 0.0
             if user:
                 wallet = WalletService.get_or_create_wallet(user)
@@ -86,33 +96,41 @@ class DragonTigerSettlementService:
                 ],
                 "total_payout": float(sum(b.payout for b in user_bets)),
                 "wallet_balance": wallet_balance,
-                "next_round": {
-                    "round_id": next_active.id,
-                    "round_number": next_active.round_number,
-                    "status": next_active.status,
-                    "remaining_time": next_active.remaining_time
-                }
+                "next_round": cls._next_round_payload(next_active)
             }
 
-        # Fetch all bets on this round
-        bets = list(DragonTigerBetRepository.get_bets_for_round(round_obj, lock=True))
+        # Determine primary user's selection. Never fall back to another player's bet:
+        # a caller may only settle a round in which they actually participate.
+        user_bet = next((b for b in bets if user and b.user_id == user.id), None)
 
-        # Determine primary user's selection
-        user_bet = None
-        if user:
-            user_bet = next((b for b in bets if b.user_id == user.id), None)
-        if not user_bet and bets:
-            user_bet = bets[0]
-
-        # Resolve outcome: Admin override (if declared within 15s) else 10-round Bot/User pattern
-        from apps.games.services.result_control_service import GameResultControlService
-        winning_selection, target_outcome = GameResultControlService.resolve_round_outcome(
-            game_type='DRAGON_TIGER',
-            round_id=str(round_obj.id),
-            user_selection=user_bet.selection if user_bet else '',
-            all_sides=[DragonTigerSelection.DRAGON, DragonTigerSelection.TIGER, DragonTigerSelection.TIE],
-            losing_sides=[DragonTigerSelection.DRAGON, DragonTigerSelection.TIGER],
+        # The room owns the demo WIN/LOSE/LOSE sequence. The global Bot/User result
+        # control cycle is not used here; only a legitimate admin side override wins.
+        sequence_outcome = RESULT_SEQUENCE[room.sequence_index % len(RESULT_SEQUENCE)]
+        override = (
+            AdminRoundOverride.objects.select_for_update()
+            .filter(game_type='DRAGON_TIGER', round_id=str(round_obj.id))
+            .first()
         )
+        admin_side = (override.admin_result or '').strip().upper() if override else ''
+        if admin_side in (
+            DragonTigerSelection.DRAGON,
+            DragonTigerSelection.TIGER,
+            DragonTigerSelection.TIE,
+        ):
+            winning_selection = admin_side
+            outcome_source = 'ADMIN'
+            override.resolved_result = admin_side
+            override.outcome_source = 'ADMIN'
+            override.status = AdminRoundOverride.Status.SETTLED
+            override.save(update_fields=['resolved_result', 'outcome_source', 'status', 'updated_at'])
+        else:
+            winning_selection = cls._determine_winning_side(sequence_outcome, user_bet)
+            outcome_source = 'DEMO'
+            if override:
+                override.resolved_result = winning_selection
+                override.outcome_source = 'DEMO'
+                override.status = AdminRoundOverride.Status.SETTLED
+                override.save(update_fields=['resolved_result', 'outcome_source', 'status', 'updated_at'])
 
         # Generate realistic cards reflecting this outcome
         dragon_card, tiger_card = CardEngine.deal_cards_for_result(winning_selection)
@@ -162,7 +180,7 @@ class DragonTigerSettlementService:
             result=winning_selection,
             dragon_card=dragon_card,
             tiger_card=tiger_card,
-            sequence_outcome=target_outcome
+            sequence_outcome=sequence_outcome
         )
 
         # Advance room demo sequence cursor
@@ -184,16 +202,49 @@ class DragonTigerSettlementService:
             "result": winning_selection,
             "dragon_card": dragon_card,
             "tiger_card": tiger_card,
-            "sequence_outcome": target_outcome,
+            "sequence_outcome": sequence_outcome,
+            "outcome_source": outcome_source,
             "user_bets": user_bets_summary,
             "total_payout": float(total_payout_for_requesting_user),
             "wallet_balance": wallet_balance,
-            "next_round": {
-                "round_id": next_round.id,
-                "round_number": next_round.round_number,
-                "status": next_round.status,
-                "remaining_time": next_round.remaining_time
-            }
+            "next_round": cls._next_round_payload(next_round)
+        }
+
+    @staticmethod
+    def _is_admin(user) -> bool:
+        if not user:
+            return False
+        return bool(
+            getattr(user, 'is_staff', False)
+            or getattr(user, 'is_superuser', False)
+            or getattr(user, 'is_admin_role', False)
+            or getattr(getattr(user, 'role', None), 'upper', lambda: '')() == 'ADMIN'
+        )
+
+    @classmethod
+    def _assert_caller_allowed(cls, user, bets) -> None:
+        """Only a bettor on this round (or an admin) may trigger its deal/settlement."""
+        if cls._is_admin(user):
+            return
+        if not user:
+            raise PermissionDeniedException(message="You must be signed in to settle this round.")
+        if any(b.user_id == user.id for b in bets):
+            return
+        # A round with no bets has no payouts to protect; it can be dealt by any
+        # authenticated user so an empty table can advance its demo sequence.
+        if not bets:
+            return
+        raise PermissionDeniedException(message="You do not have a bet on this round.")
+
+    @staticmethod
+    def _next_round_payload(next_round) -> Optional[Dict[str, Any]]:
+        if not next_round:
+            return None
+        return {
+            "round_id": next_round.id,
+            "round_number": next_round.round_number,
+            "status": next_round.status,
+            "remaining_time": next_round.remaining_time,
         }
 
     @classmethod

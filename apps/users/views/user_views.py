@@ -78,12 +78,28 @@ class UserChangePasswordView(APIView):
 
 
 class SeamlessUserTokenView(APIView):
-    """Generates seamless session tokens for player portal integrations."""
-    permission_classes = [AllowAny]
+    """Issues a fresh token for the authenticated player only (never anonymously)."""
+    permission_classes = [IsAuthenticated, IsUserRole]
 
     def post(self, request):
         identifier = request.data.get('username') or request.data.get('user_id') or request.data.get('phone')
-        user, tokens = AuthService.generate_seamless_token(identifier, expected_role=Role.USER)
+        if identifier is not None:
+            identifier = str(identifier).strip().lower()
+            own_identifiers = {
+                str(request.user.username).strip().lower(),
+                str(request.user.phone).strip().lower(),
+                str(request.user.id),
+            }
+            if identifier not in own_identifiers:
+                return standard_response(
+                    success=False,
+                    message="You can only request a token for your own account.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+
+        user, tokens = AuthService.generate_seamless_token(
+            request.user.username, expected_role=Role.USER
+        )
 
         return standard_response(
             data={

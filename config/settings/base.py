@@ -3,6 +3,7 @@ Base Settings for Gaming Backend Modular Monolith.
 Shared configuration inherited by development, staging, and production environments.
 """
 import os
+import secrets
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -20,10 +21,9 @@ if str(BASE_DIR / 'apps') not in sys.path:
 # Load environment variables from .env
 load_dotenv(BASE_DIR / '.env')
 
-SECRET_KEY = os.getenv(
-    'SECRET_KEY',
-    'django-insecure-gaming-platform-super-secret-key-change-in-production-123456'
-)
+# No hardcoded fallback: production must supply SECRET_KEY. When absent (local
+# development/test only), use a per-process ephemeral key; it is never logged.
+SECRET_KEY = os.getenv('SECRET_KEY') or secrets.token_urlsafe(64)
 
 DEBUG = False
 

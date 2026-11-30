@@ -15,6 +15,7 @@ from .views import (
     UserCoinPurchaseRequestDetailView,
     AgentApproveCoinPurchaseRequestView,
     AgentRejectCoinPurchaseRequestView,
+    UserCancelCoinPurchaseRequestView,
     UserCoinSellingRequestListCreateView,
     UserCoinSellingRequestDetailView,
     AgentApproveCoinSellingRequestView,
@@ -68,6 +69,10 @@ urlpatterns = [
     # Agent rejects request (Records rejection reason, notifies player, no coins transferred)
     path('purchase-requests/<int:request_id>/reject/', AgentRejectCoinPurchaseRequestView.as_view(), name='agent-reject-coin-purchase-request'),
     path('purchase-requests/<str:request_id>/reject/', AgentRejectCoinPurchaseRequestView.as_view(), name='agent-reject-coin-purchase-request-str'),
+
+    # Player cancels their own pending purchase request
+    path('purchase-requests/<int:request_id>/cancel/', UserCancelCoinPurchaseRequestView.as_view(), name='user-cancel-coin-purchase-request'),
+    path('purchase-requests/<str:request_id>/cancel/', UserCancelCoinPurchaseRequestView.as_view(), name='user-cancel-coin-purchase-request-str'),
 
     # ========================================================================
     # User Coin Selling Request Module (Player -> Agent Selling / Cashout Flow)

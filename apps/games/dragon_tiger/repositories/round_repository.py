@@ -43,6 +43,14 @@ class DragonTigerRoundRepository:
         )
 
     @classmethod
+    def get_latest_round_for_room(cls, room: DragonTigerRoom, exclude_round_id: Optional[int] = None) -> Optional[DragonTigerRound]:
+        """Fetches the most recent round of a room without ever creating one."""
+        qs = DragonTigerRound.objects.filter(room=room)
+        if exclude_round_id is not None:
+            qs = qs.exclude(id=exclude_round_id)
+        return qs.order_by('-created_at').first()
+
+    @classmethod
     def get_by_id(cls, round_id: int, lock: bool = False) -> Optional[DragonTigerRound]:
         """Fetches round by ID, optionally under lock."""
         qs = DragonTigerRound.objects

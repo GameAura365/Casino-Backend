@@ -108,6 +108,6 @@ class RummyGameResultView(RummyBaseAPIView):
         game_id = request.query_params.get('game_id')
         if not game_id:
             raise InvalidGameStateError("Query parameter 'game_id' is required.")
-        data = RummyGameService.get_result(game_id=game_id)
+        data = RummyGameService.get_result(game_id=game_id, user=request.user)
         return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
 

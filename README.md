@@ -126,13 +126,14 @@ Use the included `createagent` management command to provision an agent account:
 python manage.py createagent
 
 # Non-interactive CLI flag mode:
-python manage.py createagent --username agent_master --email agent@example.com --password "AgentMaster@2026" --name "Master Agent" --phone "+919876543210" --no-input
+# Set AGENT_PASSWORD in your shell/.env first; never put a real password in docs or source.
+python manage.py createagent --username agent_master --email agent@example.com --password "$AGENT_PASSWORD" --name "Master Agent" --phone "+919876543210" --no-input
 ```
 
 ### 7. Run the Server
 ```bash
 # Daphne ASGI Server (Supports both HTTP & WebSockets):
-daphne -b 0.0.0.0 -p 8000 core.asgi:application
+daphne -b 127.0.0.1 -p 8000 config.asgi:application
 
 # Or standard Django runserver:
 python manage.py runserver 8000

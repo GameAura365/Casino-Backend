@@ -17,23 +17,27 @@ The backend is built with:
 ```text
 c:\gaming\backendgaming\
 │
-├── core/                        # Root Django project settings & URL dispatcher
-│   ├── __init__.py              # Package init (no database driver hooks)
+├── config/                      # Canonical Django project (used by manage.py/asgi/wsgi)
+│   ├── settings/                # Environment-based settings package (base/development/etc.)
+│   ├── urls.py                  # Master routing & JWT endpoints
+│   ├── api_v1_urls.py           # v1 API routes
+│   ├── api_v2_urls.py           # v2 API routes
 │   ├── asgi.py                  # ASGI entrypoint for WebSockets / Channels
-│   ├── wsgi.py                  # WSGI entrypoint for HTTP
-│   ├── settings.py              # Environment-based centralized settings
-│   └── urls.py                  # Master routing & JWT endpoints
+│   └── wsgi.py                  # WSGI entrypoint for HTTP
+│
+├── core/                        # Legacy compatibility root (kept for older imports only)
 │
 ├── apps/                        # Modular domain applications
 │   ├── accounts/                # Custom User (ADMIN, AGENT, USER), UserProfile, Auth, Roles
 │   ├── agents/                  # Agent network, hierarchy, commission tracking
-│   ├── wallets/                 # User coin wallets (Main, Winning, Bonus) & locking
+│   ├── wallets/                 # Coin wallets, purchase/withdraw requests & ledger
+│   ├── wallet/                  # Thin compatibility facade over apps/wallets
 │   ├── transactions/            # Financial transaction ledger & audit trail
-│   ├── games/                   # Game definitions (Ludo, Rummy, etc.) & rule sets
+│   ├── games/                   # Game definitions, rule sets & settlement services
 │   ├── rooms/                   # Game lobbies, tables, entry fees & matchmaking
 │   ├── game_sessions/           # Live session state, player bets, rankings & settlements
-│   ├── notifications/           # In-app alerts, transaction notifications
-│   └── payments/                # Fiat-to-coin top-ups & coin-to-fiat withdrawals
+│   ├── notifications/           # In-app alerts and transaction notifications
+│   └── users/                   # Thin v1 compatibility layer over accounts/wallets
 │
 ├── static/                      # Static assets directory
 ├── media/                       # Uploaded media (user avatars, game icons)
@@ -161,9 +165,9 @@ Supports full multi-tier agent hierarchy, admin oversight, and downline user onb
 - **`GameSession`**: An instance of an active match in a room with start/end timestamps and match status.
 - **`SessionParticipant`**: Links a `User` to a `GameSession`, tracking their `coins_bet`, finishing `rank`, `coins_won`, and boolean `is_winner`.
 
-### 3.7 Payments App (`apps/payments`)
-- **`TopUpOrder`**: Tracks real fiat currency deposits in exchange for game coins. Contains `order_id` (UUID), `fiat_amount`, `coins_awarded`, payment gateway reference, and status (`PENDING`, `SUCCESS`, `FAILED`).
-- **`WithdrawalRequest`**: Handles requests from players to convert `winning_coins` to fiat cash. Stores `bank_account_info` (JSON for UPI, IFSC, Account Number), status (`PENDING`, `APPROVED`, `REJECTED`, `PROCESSED`), and admin audit remarks.
+### 3.7 Coin Requests (handled by `apps/wallets`)
+- **`CoinPurchaseRequest`**: Player requests coins through an agent/admin; approve/reject writes paired wallet ledger entries.
+- **`CoinSellingRequest`**: Player withdraws coins through an agent/admin; submit reserves coins, approve consumes them, reject/cancel releases them.
 
 ### 3.8 Notifications App (`apps/notifications`)
 - **`Notification`**: Direct user messaging for game invites, transaction credits/debits, and admin announcements.
@@ -224,11 +228,11 @@ When a new user is saved (`post_save`):
 | `POST` | `/api/rooms/` | Create a new game room | Authenticated |
 | `GET` | `/api/game-sessions/active/` | List currently running game sessions | Authenticated |
 
-### 5.5 Payments & Notifications
+### 5.5 Coin Requests & Notifications
 | Method | Endpoint | Description | Permission |
 |---|---|---|---|
-| `POST` | `/api/payments/topup/` | Initiate a coin purchase order | Authenticated |
-| `POST` | `/api/payments/withdraw/` | Request withdrawal of winning coins | Authenticated |
+| `POST` | `/api/wallets/purchase-requests/` | Request coin purchase through an agent/admin | Authenticated player |
+| `POST` | `/api/wallets/selling-requests/` | Request coin withdrawal; reserves coins | Authenticated player |
 | `GET` | `/api/notifications/` | View in-app alerts and notifications | Authenticated |
 | `GET` | `/api/agents/profile/` | View agent commission earnings & code | IsAgentRole |
 

@@ -12,6 +12,7 @@ from core.exceptions.base import (
     ValidationException,
     InsufficientBalanceException,
     EntityNotFoundException,
+    PermissionDeniedException,
 )
 from apps.wallet.services import WalletService
 from apps.wallet.models import WalletTransaction
@@ -68,6 +69,21 @@ def generate_random_card():
 class AndhraBharService:
     """Core service for Andhra Bhar gameplay."""
 
+    @staticmethod
+    def _assert_caller_allowed(game_round, user) -> None:
+        """Only the round owner (or an admin) may read status or declare a result."""
+        if not user:
+            raise PermissionDeniedException(message="Authentication is required for this game round.")
+        if (
+            getattr(user, 'is_admin_role', False)
+            or getattr(user, 'is_staff', False)
+            or getattr(user, 'is_superuser', False)
+            or getattr(getattr(user, 'role', None), 'upper', lambda: '')() == 'ADMIN'
+        ):
+            return
+        if game_round.user_id != user.id:
+            raise PermissionDeniedException(message="This game round belongs to another player.")
+
     @classmethod
     @transaction.atomic
     def create_game(
@@ -101,6 +117,8 @@ class AndhraBharService:
 
         if amount < MIN_BET_AMOUNT:
             raise ValidationException(message=f"Minimum bet amount is ₹{MIN_BET_AMOUNT}.")
+        from apps.games.services.game_config_guard import GameConfigGuard
+        GameConfigGuard.validate_game_bet('andar-bahar', amount)
 
         # Check countdown bounds (5s to 10s)
         countdown_secs = max(MIN_COUNTDOWN_SECONDS, min(MAX_COUNTDOWN_SECONDS, int(countdown or DEFAULT_COUNTDOWN_SECONDS)))
@@ -163,6 +181,7 @@ class AndhraBharService:
         game_round = AndhraBharRepository.get_by_game_id(game_id)
         if not game_round:
             raise EntityNotFoundException(message=f"Game round '{game_id}' not found.")
+        cls._assert_caller_allowed(game_round, user)
 
         is_completed = (game_round.game_status == GameRoundStatus.COMPLETED)
         return {
@@ -185,6 +204,7 @@ class AndhraBharService:
         game_round = AndhraBharRepository.get_by_game_id(game_id, lock=True)
         if not game_round:
             raise EntityNotFoundException(message=f"Game round '{game_id}' not found.")
+        cls._assert_caller_allowed(game_round, user)
 
         # Idempotent response if already settled
         if game_round.game_status == GameRoundStatus.COMPLETED:

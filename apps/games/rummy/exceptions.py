@@ -52,6 +52,11 @@ class NotPlayerTurnError(RummyDomainError):
     http_status = status.HTTP_403_FORBIDDEN
 
 
+class ForbiddenGameAccessError(RummyDomainError):
+    default_code = 'FORBIDDEN_GAME_ACCESS'
+    http_status = status.HTTP_403_FORBIDDEN
+
+
 class InvalidCardActionError(RummyDomainError):
     default_code = 'INVALID_CARD_ACTION'
     http_status = status.HTTP_400_BAD_REQUEST

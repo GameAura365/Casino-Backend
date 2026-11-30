@@ -6,7 +6,7 @@ Maintains an immutable double-entry ledger.
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from .models import Wallet, WalletTransaction, CoinPurchaseRequest, CoinSellingRequest
@@ -25,6 +25,71 @@ class InsufficientBalanceException(ValidationError):
 class WalletFrozenException(ValidationError):
     """Raised when a wallet is frozen for security reasons."""
     pass
+
+
+def _resolve_request(model, request_id, *, lock=False, related=()):
+    """
+    Resolve a coin request from either its numeric primary key or its public
+    ``request_id`` string. URL routes accept both, so callers must never pass
+    a raw string into an ``id=`` filter (that raises ValueError -> HTTP 500).
+    """
+    req_str = str(request_id).strip()
+    qs = model.objects.all()
+    if related:
+        qs = qs.select_related(*related)
+    if lock:
+        qs = qs.select_for_update()
+
+    if req_str.isdigit():
+        match = qs.filter(id=int(req_str)).first()
+        if match is not None:
+            return match
+    return qs.filter(request_id__iexact=req_str).first()
+
+
+def get_purchase_request(request_id, *, lock=False, related=()):
+    """Safe resolver for CoinPurchaseRequest (numeric id or public request_id)."""
+    return _resolve_request(CoinPurchaseRequest, request_id, lock=lock, related=related)
+
+
+def get_selling_request(request_id, *, lock=False, related=()):
+    """Safe resolver for CoinSellingRequest (numeric id or public request_id)."""
+    return _resolve_request(CoinSellingRequest, request_id, lock=lock, related=related)
+
+
+def _assert_agent_can_process(request_obj, agent_user: User, action: str = "process") -> None:
+    """
+    An agent may only mutate a request when BOTH conditions hold:
+      1. the request is assigned to that agent, and
+      2. the player's current downline profile points at that agent.
+    Admins are exempt. Callers must already hold the request row lock inside
+    an atomic transaction.
+    """
+    if agent_user.is_admin_role:
+        return
+
+    profile = UserProfile.objects.select_for_update().filter(user_id=request_obj.user_id).first()
+
+    # Bind a previously unassigned downline profile to its assigned agent.
+    if profile is not None and profile.agent_id is None and request_obj.agent_id == agent_user.id:
+        profile.agent = agent_user
+        profile.save(update_fields=['agent'])
+
+    profile_agent_id = profile.agent_id if profile is not None else None
+    if request_obj.agent_id != agent_user.id or (
+        profile_agent_id is not None and profile_agent_id != agent_user.id
+    ):
+        raise PermissionDenied(
+            f"Access denied. You can only {action} requests assigned to your agency."
+        )
+
+
+def _has_coin_reservation(request_obj) -> bool:
+    """True when this request has an immutable LOCK ledger reservation."""
+    return WalletTransaction.objects.filter(
+        reference_id=request_obj.request_id,
+        transaction_type=WalletTransaction.TransactionType.LOCK,
+    ).exists()
 
 
 class WalletService:
@@ -581,32 +646,16 @@ class UserCoinPurchaseService:
         Business flow 9:
         Player receives in-app approval notification.
         """
-        try:
-            req_str = str(request_id).strip()
-            if req_str.isdigit():
-                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(id=int(req_str)).first()
-            else:
-                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(request_id__iexact=req_str).first()
-            if not coin_req:
-                raise CoinPurchaseRequest.DoesNotExist()
-        except CoinPurchaseRequest.DoesNotExist:
+        coin_req = get_purchase_request(
+            request_id,
+            lock=True,
+            related=('user', 'agent', 'user__user_profile'),
+        )
+        if coin_req is None:
             raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
-        # Ensure an agent can process requests assigned to their agency or their downline users
-        if coin_req.agent != agent_user and not agent_user.is_admin_role:
-            if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent == agent_user:
-                pass
-            else:
-                raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
-
-        # Ensure user profile is tied to this agent if previously unset
-        if hasattr(coin_req.user, 'user_profile') and not coin_req.user.user_profile.agent:
-            coin_req.user.user_profile.agent = agent_user
-            coin_req.user.user_profile.save(update_fields=['agent'])
+        # Both the assignment and the player's current downline must match.
+        _assert_agent_can_process(coin_req, agent_user, action="process")
 
         # Prevent duplicate approvals / processing
         if coin_req.status != CoinPurchaseRequest.Status.PENDING:
@@ -665,32 +714,15 @@ class UserCoinPurchaseService:
         Business flow 9:
         Player receives in-app rejection notification with reason.
         """
-        try:
-            req_str = str(request_id).strip()
-            if req_str.isdigit():
-                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(id=int(req_str)).first()
-            else:
-                coin_req = CoinPurchaseRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(request_id__iexact=req_str).first()
-            if not coin_req:
-                raise CoinPurchaseRequest.DoesNotExist()
-        except CoinPurchaseRequest.DoesNotExist:
+        coin_req = get_purchase_request(
+            request_id,
+            lock=True,
+            related=('user', 'agent', 'user__user_profile'),
+        )
+        if coin_req is None:
             raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
 
-        # Ensure an agent can process requests assigned to their agency or their downline users
-        if coin_req.agent != agent_user and not agent_user.is_admin_role:
-            if hasattr(coin_req.user, 'user_profile') and coin_req.user.user_profile.agent == agent_user:
-                pass
-            else:
-                raise PermissionDenied("Access denied. You can only process coin purchase requests assigned to your agency.")
-
-        # Ensure user profile is tied to this agent if previously unset
-        if hasattr(coin_req.user, 'user_profile') and not coin_req.user.user_profile.agent:
-            coin_req.user.user_profile.agent = agent_user
-            coin_req.user.user_profile.save(update_fields=['agent'])
+        _assert_agent_can_process(coin_req, agent_user, action="process")
 
         # Prevent duplicate rejection/processing
         if coin_req.status != CoinPurchaseRequest.Status.PENDING:
@@ -710,6 +742,47 @@ class UserCoinPurchaseService:
             user=coin_req.user,
             title="Coin Purchase Rejected",
             message=f"Your purchase request {coin_req.request_id} for {coin_req.amount} coins was rejected by Agent '{agent_user.username}'. Reason: {remarks}",
+            notification_type=Notification.NotificationType.TRANSACTION
+        )
+
+        return coin_req
+
+    @classmethod
+    @transaction.atomic
+    def cancel_purchase_request(
+        cls,
+        request_id,
+        user: User,
+        cancel_reason: str = ""
+    ) -> CoinPurchaseRequest:
+        """
+        Player cancels their own pending coin purchase request. No coins have
+        been reserved for a purchase request, so no wallet mutation is needed.
+        """
+        coin_req = get_purchase_request(request_id, lock=True, related=('agent',))
+        if coin_req is None:
+            raise ValidationError({"error": f"Coin purchase request with ID '{request_id}' does not exist."})
+
+        if coin_req.user_id != user.id and not user.is_admin_role:
+            raise PermissionDenied("You can only cancel your own coin purchase requests.")
+
+        if coin_req.status != CoinPurchaseRequest.Status.PENDING:
+            raise ValidationError({
+                "status": f"Request {coin_req.request_id} cannot be cancelled because it is in '{coin_req.status}' status."
+            })
+
+        coin_req.status = CoinPurchaseRequest.Status.CANCELLED
+        reason = (cancel_reason or '').strip()
+        if reason:
+            coin_req.user_notes = (coin_req.user_notes + " | " if coin_req.user_notes else "") + f"Cancelled: {reason}"
+        coin_req.verified_at = timezone.now()
+        coin_req.save(update_fields=['status', 'user_notes', 'verified_at', 'updated_at'])
+
+        NotificationService.create_notification(
+            user=coin_req.user,
+            title="Coin Purchase Request Cancelled",
+            message=f"Your purchase request {coin_req.request_id} for {coin_req.amount} coins was cancelled."
+                    + (f" Reason: {reason}" if reason else ""),
             notification_type=Notification.NotificationType.TRANSACTION
         )
 
@@ -809,8 +882,10 @@ class UserCoinSellingService:
             else:
                 agent = assigned_agent
 
-        # 3. Verify user has sufficient available coins for the sell request
-        user_wallet = WalletService.get_or_create_wallet(user, lock=False)
+        # 3. Verify and reserve the requested coins. The wallet row is locked for
+        # the duration of this atomic block so two concurrent sell requests can
+        # never reserve the same coins.
+        user_wallet = WalletService.get_or_create_wallet(user, lock=True)
         if user_wallet.available_coins < amount:
             raise InsufficientBalanceException({
                 "error": f"Insufficient available coins. You have {user_wallet.available_coins} available, but requested {amount}.",
@@ -820,7 +895,7 @@ class UserCoinSellingService:
 
         payout_mode = data.get('payout_mode', CoinSellingRequest.PayoutMode.UPI)
 
-        # Create request entity with status PENDING (Coins remain in user wallet until agent approves!)
+        # Create the request first so the LOCK ledger can reference its public ID.
         selling_req = CoinSellingRequest.objects.create(
             user=user,
             agent=agent,
@@ -833,6 +908,17 @@ class UserCoinSellingService:
             bank_name=data.get('bank_name', ''),
             upi_id=data.get('upi_id', ''),
             user_notes=data.get('user_notes', '')
+        )
+
+        # Reserve coins immediately: available -> locked, with an immutable LOCK
+        # ledger entry. A failure here rolls back the whole request creation.
+        WalletService.lock_coins(
+            user=user,
+            amount=amount,
+            category=WalletTransaction.Category.WITHDRAWAL,
+            description=f"Reserved for coin selling request {selling_req.request_id}",
+            reference_id=selling_req.request_id,
+            performed_by=user,
         )
 
         # 4. Agent receives notification
@@ -848,7 +934,7 @@ class UserCoinSellingService:
         NotificationService.create_notification(
             user=user,
             title="Coin Selling Request Submitted",
-            message=f"Your request {selling_req.request_id} to sell {amount} coins was submitted to Agent '{agent.username}' ({agent_code}). Coins will be deducted upon agent payout approval.",
+            message=f"Your request {selling_req.request_id} to sell {amount} coins was submitted to Agent '{agent.username}' ({agent_code}). {amount} coins have been reserved in your wallet pending review.",
             notification_type=Notification.NotificationType.TRANSACTION
         )
 
@@ -872,31 +958,15 @@ class UserCoinSellingService:
         - Otherwise, marks PAYMENT_PENDING.
         - Notifies player.
         """
-        try:
-            req_str = str(request_id).strip()
-            if req_str.isdigit():
-                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(id=int(req_str)).first()
-            else:
-                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(request_id__iexact=req_str).first()
-            if not selling_req:
-                raise CoinSellingRequest.DoesNotExist()
-        except CoinSellingRequest.DoesNotExist:
+        selling_req = get_selling_request(
+            request_id,
+            lock=True,
+            related=('user', 'agent', 'user__user_profile'),
+        )
+        if selling_req is None:
             raise ValidationError({"error": f"Coin selling request with ID '{request_id}' does not exist."})
 
-        # Downline agency check
-        if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
-                pass
-            else:
-                raise PermissionDenied("Access denied. You can only process coin selling requests assigned to your agency.")
-
-        if hasattr(selling_req.user, 'user_profile') and not selling_req.user.user_profile.agent:
-            selling_req.user.user_profile.agent = agent_user
-            selling_req.user.user_profile.save(update_fields=['agent'])
+        _assert_agent_can_process(selling_req, agent_user, action="process")
 
         # Prevent double processing
         if selling_req.status != CoinSellingRequest.Status.PENDING:
@@ -904,20 +974,21 @@ class UserCoinSellingService:
                 "status": f"Request {selling_req.request_id} cannot be approved because it has already been processed with status '{selling_req.status}'."
             })
 
-        # 7. On approval, deduct coins from user wallet and transfer to agent wallet
+        # 7. On approval, consume the coins reserved at submission time and
+        # transfer them to the agent. The legacy available-balance fallback is
+        # retained only for requests created before reservations were enforced.
         user_wallet = WalletService.get_or_create_wallet(selling_req.user, lock=True)
-        had_locked = WalletTransaction.objects.filter(
-            reference_id=selling_req.request_id,
-            category=WalletTransaction.Category.WITHDRAWAL,
-            transaction_type=WalletTransaction.TransactionType.LOCK
-        ).exists()
+        had_locked = _has_coin_reservation(selling_req) or user_wallet.locked_coins >= selling_req.amount
+        settlement_description = f"Coin Selling Settlement ({selling_req.request_id})" + (
+            f": {(agent_remarks or '').strip()}" if agent_remarks else ""
+        )
 
-        if had_locked and user_wallet.locked_coins >= selling_req.amount:
+        if had_locked:
             sender_w, receiver_w, s_tx, r_tx = WalletService.transfer_locked_coins(
                 sender=selling_req.user,
                 receiver=selling_req.agent,
                 amount=selling_req.amount,
-                description=f"Coin Selling Settlement ({selling_req.request_id})" + (f": {agent_remarks.strip()}" if agent_remarks else ""),
+                description=settlement_description,
                 reference_id=selling_req.request_id,
                 performed_by=agent_user
             )
@@ -926,31 +997,32 @@ class UserCoinSellingService:
                 sender=selling_req.user,
                 receiver=selling_req.agent,
                 amount=selling_req.amount,
-                description=f"Coin Selling Settlement ({selling_req.request_id})" + (f": {agent_remarks.strip()}" if agent_remarks else ""),
+                description=settlement_description,
                 reference_id=selling_req.request_id,
                 performed_by=agent_user
             )
         else:
             raise InsufficientBalanceException({
-                "error": f"Player '{selling_req.user.username}' has insufficient available coins ({user_wallet.available_coins}) to fulfill this {selling_req.amount} coin sale.",
-                "available": str(user_wallet.available_coins),
+                "error": f"Player '{selling_req.user.username}' has insufficient reserved coins ({user_wallet.locked_coins}) to fulfill this {selling_req.amount} coin sale.",
+                "available": str(user_wallet.locked_coins),
                 "required": str(selling_req.amount)
             })
 
         now = timezone.now()
         selling_req.approved_at = now
-        selling_req.agent_remarks = agent_remarks.strip()
+        selling_req.agent_remarks = (agent_remarks or '').strip()
 
         # Check if agent also provided payment confirmation right away
-        if payment_reference.strip():
+        payment_ref = (payment_reference or '').strip()
+        if payment_ref:
             selling_req.status = CoinSellingRequest.Status.PAYMENT_COMPLETED
-            selling_req.payment_reference = payment_reference.strip()
-            selling_req.payment_mode = payment_mode.strip() or selling_req.payout_mode
+            selling_req.payment_reference = payment_ref
+            selling_req.payment_mode = (payment_mode or '').strip() or selling_req.payout_mode
             selling_req.payment_confirmed_at = now
             if payment_proof:
                 selling_req.payment_proof = payment_proof
             notification_title = "Coin Selling Approved & Payment Completed"
-            notification_msg = f"Your selling request {selling_req.request_id} for {selling_req.amount} coins has been approved and paid by Agent '{agent_user.username}'. Payment Ref / UTR: {payment_reference.strip()}."
+            notification_msg = f"Your selling request {selling_req.request_id} for {selling_req.amount} coins has been approved and paid by Agent '{agent_user.username}'. Payment Ref / UTR: {payment_ref}."
         else:
             selling_req.status = CoinSellingRequest.Status.PAYMENT_PENDING
             notification_title = "Coin Selling Approved - Payment Pending"
@@ -983,18 +1055,15 @@ class UserCoinSellingService:
         8. Agent records external payment reference and payment confirmation:
         Transitions status from APPROVED or PAYMENT_PENDING to PAYMENT_COMPLETED.
         """
-        try:
-            selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                'user', 'agent', 'user__user_profile'
-            ).get(id=request_id)
-        except CoinSellingRequest.DoesNotExist:
+        selling_req = get_selling_request(
+            request_id,
+            lock=True,
+            related=('user', 'agent', 'user__user_profile'),
+        )
+        if selling_req is None:
             raise ValidationError({"error": f"Coin selling request with ID {request_id} does not exist."})
 
-        if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
-                pass
-            else:
-                raise PermissionDenied("Access denied. You can only confirm payment for requests assigned to your agency.")
+        _assert_agent_can_process(selling_req, agent_user, action="confirm payment for")
 
         if selling_req.status == CoinSellingRequest.Status.PAYMENT_COMPLETED:
             raise ValidationError({
@@ -1006,16 +1075,16 @@ class UserCoinSellingService:
                 "status": f"Cannot confirm payment for request in '{selling_req.status}' status. It must be approved first."
             })
 
-        ref = payment_reference.strip()
+        ref = (payment_reference or '').strip()
         if not ref:
             raise ValidationError({"payment_reference": "Payment reference / UTR number is required."})
 
         selling_req.payment_reference = ref
-        if payment_mode.strip():
+        if (payment_mode or '').strip():
             selling_req.payment_mode = payment_mode.strip()
         if payment_proof:
             selling_req.payment_proof = payment_proof
-        if agent_remarks.strip():
+        if (agent_remarks or '').strip():
             selling_req.agent_remarks = (selling_req.agent_remarks + " | " if selling_req.agent_remarks else "") + agent_remarks.strip()
 
         selling_req.payment_confirmed_at = timezone.now()
@@ -1043,37 +1112,27 @@ class UserCoinSellingService:
         """
         6 & 10: On rejection, reserved coins are released back to user's available balance.
         """
-        try:
-            req_str = str(request_id).strip()
-            if req_str.isdigit():
-                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(id=int(req_str)).first()
-            else:
-                selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                    'user', 'agent', 'user__user_profile'
-                ).filter(request_id__iexact=req_str).first()
-            if not selling_req:
-                raise CoinSellingRequest.DoesNotExist()
-        except CoinSellingRequest.DoesNotExist:
+        selling_req = get_selling_request(
+            request_id,
+            lock=True,
+            related=('user', 'agent', 'user__user_profile'),
+        )
+        if selling_req is None:
             raise ValidationError({"error": f"Coin selling request with ID '{request_id}' does not exist."})
 
-        if selling_req.agent != agent_user and not agent_user.is_admin_role:
-            if hasattr(selling_req.user, 'user_profile') and selling_req.user.user_profile.agent == agent_user:
-                pass
-            else:
-                raise PermissionDenied("Access denied. You can only reject requests assigned to your agency.")
+        _assert_agent_can_process(selling_req, agent_user, action="reject")
 
         if selling_req.status != CoinSellingRequest.Status.PENDING:
             raise ValidationError({
                 "status": f"Request {selling_req.request_id} cannot be rejected because it is already '{selling_req.status}'."
             })
 
-        remarks = agent_remarks.strip() or "Request rejected by agent."
+        remarks = (agent_remarks or '').strip() or "Request rejected by agent."
 
-        # 10. Release reserved coins back to user available balance if locked
+        # 10. Release reserved coins back to user available balance. A LOCK
+        # ledger for this request is the proof that coins were reserved.
         user_wallet = WalletService.get_or_create_wallet(selling_req.user, lock=True)
-        if user_wallet.locked_coins >= selling_req.amount:
+        if _has_coin_reservation(selling_req) or user_wallet.locked_coins >= selling_req.amount:
             WalletService.unlock_coins(
                 user=selling_req.user,
                 amount=selling_req.amount,
@@ -1110,14 +1169,11 @@ class UserCoinSellingService:
         Player cancels their own pending coin selling request:
         Releases reserved coins back to available balance.
         """
-        try:
-            selling_req = CoinSellingRequest.objects.select_for_update().select_related(
-                'user', 'agent'
-            ).get(id=request_id)
-        except CoinSellingRequest.DoesNotExist:
+        selling_req = get_selling_request(request_id, lock=True, related=('agent',))
+        if selling_req is None:
             raise ValidationError({"error": f"Coin selling request with ID {request_id} does not exist."})
 
-        if selling_req.user != user and not user.is_admin_role:
+        if selling_req.user_id != user.id and not user.is_admin_role:
             raise PermissionDenied("You can only cancel your own coin selling requests.")
 
         if selling_req.status != CoinSellingRequest.Status.PENDING:
@@ -1125,19 +1181,24 @@ class UserCoinSellingService:
                 "status": f"Request {selling_req.request_id} cannot be cancelled because it is in '{selling_req.status}' status."
             })
 
-        # Release reserved coins
-        WalletService.unlock_coins(
-            user=selling_req.user,
-            amount=selling_req.amount,
-            category=WalletTransaction.Category.REFUND,
-            description=f"Coin Selling Request {selling_req.request_id} cancelled by player",
-            reference_id=selling_req.request_id,
-            performed_by=user
-        )
+        # Release the coins reserved at submission. Legacy requests that were
+        # created before reservations were enforced have no LOCK ledger and
+        # therefore nothing to unlock.
+        user_wallet = WalletService.get_or_create_wallet(selling_req.user, lock=True)
+        if _has_coin_reservation(selling_req) or user_wallet.locked_coins >= selling_req.amount:
+            WalletService.unlock_coins(
+                user=selling_req.user,
+                amount=selling_req.amount,
+                category=WalletTransaction.Category.REFUND,
+                description=f"Coin Selling Request {selling_req.request_id} cancelled by player",
+                reference_id=selling_req.request_id,
+                performed_by=user
+            )
 
         selling_req.status = CoinSellingRequest.Status.CANCELLED
-        if cancel_reason.strip():
-            selling_req.user_notes = (selling_req.user_notes + " | Cancelled: " if selling_req.user_notes else "Cancelled: ") + cancel_reason.strip()
+        reason = (cancel_reason or '').strip()
+        if reason:
+            selling_req.user_notes = (selling_req.user_notes + " | Cancelled: " if selling_req.user_notes else "Cancelled: ") + reason
         selling_req.save(update_fields=['status', 'user_notes', 'updated_at'])
 
         return selling_req

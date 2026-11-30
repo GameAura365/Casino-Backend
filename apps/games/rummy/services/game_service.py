@@ -16,6 +16,7 @@ from apps.games.rummy.constants import (
     WS_EVENT_TURN_CHANGED,
 )
 from apps.games.rummy.exceptions import (
+    ForbiddenGameAccessError,
     InvalidCardActionError,
     InvalidDeclarationError,
     InvalidGameStateError,
@@ -476,8 +477,17 @@ class RummyGameService:
         }
 
     @staticmethod
-    def get_result(game_id) -> dict:
+    def get_result(game_id, user=None) -> dict:
         game = RummyGameRepository.get_session(game_id)
+        if not user:
+            raise ForbiddenGameAccessError("You are not allowed to view this game's result.")
+        is_admin = bool(
+            getattr(user, 'is_admin_role', False)
+            or getattr(user, 'is_staff', False)
+            or getattr(user, 'is_superuser', False)
+        )
+        if not is_admin and not RummyGameRepository.get_player(game, user):
+            raise ForbiddenGameAccessError("You are not a player in this game.")
         if game.status != RummyGameSession.Status.COMPLETED:
             raise InvalidGameStateError("Game is not completed yet.")
         return game.result_payload

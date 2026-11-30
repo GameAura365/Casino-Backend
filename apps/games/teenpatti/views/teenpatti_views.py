@@ -188,15 +188,12 @@ class SettleTableView(APIView):
         round_id = request.data.get('round_id')
         if not round_id:
             return standard_response(success=False, message="round_id is required.", status_code=status.HTTP_400_BAD_REQUEST)
-        is_win = bool(request.data.get('is_win', False))
-        win_amount = request.data.get('win_amount', 0)
-        winning_hand = str(request.data.get('winning_hand', 'Teen Patti Showdown'))
+        # Client-supplied is_win / win_amount / winning_hand are intentionally NOT
+        # read: the service computes the winner and payout from stored game state.
         data = TeenPattiGameService.settle_table_round(
             user=request.user,
             round_id=int(round_id),
-            is_win=is_win,
-            win_amount=win_amount,
-            winning_hand=winning_hand,
+            room_id=request.data.get('room_id'),
             ip_address=_client_ip(request),
         )
         return standard_response(data=data, message="Table round settled.")

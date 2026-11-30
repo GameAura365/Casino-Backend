@@ -66,7 +66,8 @@ class GameStatusView(APIView):
 
 class GameResultView(APIView):
     """
-    GET /api/game/<str:game_id>/result/ & GET /api/v1/andhra-bhar/<str:game_id>/result/
+    POST /api/game/<str:game_id>/result/ is the state-changing result endpoint.
+    GET remains as a backwards-compatible settlement alias for existing clients.
     Declares outcome upon countdown completion, calculates winnings, credits wallet.
     """
     permission_classes = [IsAuthenticated]
@@ -86,6 +87,9 @@ class GameResultView(APIView):
             "winningSide": data.get("winningSide"),
             "data": data
         }, status=status.HTTP_200_OK)
+
+    def post(self, request, game_id: str):
+        return self.get(request, game_id)
 
 
 class GameHistoryView(APIView):

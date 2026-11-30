@@ -103,7 +103,9 @@ class TeenPattiGameService:
             action_type=action_type,
             amount=amount,
             pot_after=pot_after,
-            idempotency_key=idempotency_key or None,
+            idempotency_key=TeenPattiRepository.scope_idempotency_key(
+                idempotency_key, user=player.user, round_id=round_obj.id
+            ),
         )
         TeenPattiPotTransaction.objects.create(
             round=round_obj,
@@ -192,6 +194,39 @@ class TeenPattiGameService:
             'net_payout': float(dist['net_user_payout']),
             'wallet_balance': float(dist['user_wallet'].available_coins),
         }
+
+    @classmethod
+    def _cancel_betting_round_with_refund(cls, round_obj: TeenPattiRound, ip_address: str = None) -> None:
+        """Cancel a dealt round and return every player's locked stake atomically."""
+        TeenPattiPlayerHand.objects.filter(player__round=round_obj).delete()
+        players = list(TeenPattiPlayer.objects.select_for_update().filter(round=round_obj))
+        for player in players:
+            locked_amount = Decimal(str(player.locked_amount or 0))
+            if locked_amount > Decimal('0.00'):
+                TeenPattiWalletService.refund_locked_funds(
+                    user=player.user,
+                    amount=locked_amount,
+                    reference_id=f"TP-CANCEL-{round_obj.round_code}",
+                    description=f"Teen Patti round cancelled, stake refunded ({round_obj.round_code})",
+                )
+            player.locked_amount = Decimal('0.00')
+            player.total_bet = Decimal('0.00')
+            player.is_seen = False
+            player.status = TeenPattiPlayerStatus.ACTIVE
+            player.round = None
+            player.save(update_fields=[
+                'locked_amount', 'total_bet', 'is_seen', 'status', 'round', 'updated_at'
+            ])
+
+        round_obj.status = TeenPattiRoundStatus.CANCELLED
+        round_obj.save(update_fields=['status', 'updated_at'])
+        TeenPattiRedisCache.clear_round_state(round_obj.round_code)
+        TeenPattiRepository.log_audit(
+            action='ROUND_CANCELLED',
+            round_obj=round_obj,
+            details={'refunded_players': len(players)},
+            ip_address=ip_address,
+        )
 
     # ------------------------------------------------------------------
     # Public API Operations
@@ -284,7 +319,7 @@ class TeenPattiGameService:
         idempotency_key: Optional[str] = None,
         ip_address: str = None,
     ) -> dict:
-        dup = TeenPattiRepository.check_idempotency(idempotency_key)
+        dup = TeenPattiRepository.check_idempotency(idempotency_key, user=user, round_id=round_id)
         if dup:
             return {'duplicate': True, 'bet_id': dup.id, 'amount': float(dup.amount), 'pot_after': float(dup.pot_after)}
 
@@ -304,9 +339,9 @@ class TeenPattiGameService:
             else TeenPattiRepository.get_active_round_for_room(room, lock=True)
         )
         if not round_id and round_obj and round_obj.status == TeenPattiRoundStatus.BETTING:
-            # Start a fresh round when UI initiates a new boot bet without round_id
-            round_obj.status = TeenPattiRoundStatus.CANCELLED
-            round_obj.save(update_fields=['status', 'updated_at'])
+            # Start a fresh round when UI initiates a new boot bet without round_id.
+            # The old dealt round's locked stakes must be refunded first.
+            cls._cancel_betting_round_with_refund(round_obj, ip_address=ip_address)
             round_obj = None
         if not round_obj:
             round_count = room.rounds.count() + 1
@@ -485,10 +520,6 @@ class TeenPattiGameService:
     @classmethod
     @transaction.atomic
     def call_chaal(cls, user, round_id: int, idempotency_key: Optional[str] = None, ip_address: str = None) -> dict:
-        dup = TeenPattiRepository.check_idempotency(idempotency_key)
-        if dup:
-            return {'duplicate': True, 'bet_id': dup.id, 'amount': float(dup.amount), 'pot_after': float(dup.pot_after)}
-
         round_obj = TeenPattiRepository.get_round(round_id=round_id, lock=True)
         if not round_obj or round_obj.status != TeenPattiRoundStatus.BETTING:
             raise ValidationException(message="Round is not active for betting.")
@@ -498,6 +529,9 @@ class TeenPattiGameService:
             raise ValidationException(message="Active player not found in this round.")
         if round_obj.current_turn_seat != player.seat_number:
             raise ValidationException(message="It is not your turn.")
+        dup = TeenPattiRepository.check_idempotency(idempotency_key, user=user, round_id=round_obj.id)
+        if dup:
+            return {'duplicate': True, 'bet_id': dup.id, 'amount': float(dup.amount), 'pot_after': float(dup.pot_after)}
 
         # Blind = 1x current_bet, Seen = 2x current_bet
         call_amount = (round_obj.current_bet * Decimal('2')) if player.is_seen else round_obj.current_bet
@@ -542,10 +576,6 @@ class TeenPattiGameService:
         idempotency_key: Optional[str] = None,
         ip_address: str = None,
     ) -> dict:
-        dup = TeenPattiRepository.check_idempotency(idempotency_key)
-        if dup:
-            return {'duplicate': True, 'bet_id': dup.id, 'amount': float(dup.amount), 'pot_after': float(dup.pot_after)}
-
         raise_amount = Decimal(str(raise_amount))
         round_obj = TeenPattiRepository.get_round(round_id=round_id, lock=True)
         if not round_obj or round_obj.status != TeenPattiRoundStatus.BETTING:
@@ -556,6 +586,9 @@ class TeenPattiGameService:
             raise ValidationException(message="Active player not found in this round.")
         if round_obj.current_turn_seat != player.seat_number:
             raise ValidationException(message="It is not your turn.")
+        dup = TeenPattiRepository.check_idempotency(idempotency_key, user=user, round_id=round_obj.id)
+        if dup:
+            return {'duplicate': True, 'bet_id': dup.id, 'amount': float(dup.amount), 'pot_after': float(dup.pot_after)}
 
         min_required = (round_obj.current_bet * Decimal('2')) if player.is_seen else round_obj.current_bet
         if raise_amount <= min_required:
@@ -873,47 +906,111 @@ class TeenPattiGameService:
         cls,
         user,
         round_id: int,
-        is_win: bool,
-        win_amount: Decimal = Decimal('0.00'),
+        is_win=None,          # legacy argument: deliberately ignored
+        win_amount=None,      # legacy argument: deliberately ignored (arbitrary credit vector)
         winning_hand: str = 'Teen Patti Showdown',
         ip_address: str = None,
+        room_id: Optional[int] = None,
     ) -> dict:
         """
-        Settles a single-player-vs-bots Teen Patti table round atomically:
-        unlocks/deducts locked stake and credits net winnings (after agent commission) if won.
+        Settles a Teen Patti table round atomically.
+
+        The winner and payout are ALWAYS derived from server-side state: stored
+        hands/pot, or the server-controlled result pattern for single-player bot
+        tables. Any client-supplied is_win / win_amount / winning_hand is ignored.
         """
         round_obj = TeenPattiRepository.get_round(round_id=round_id, lock=True)
         if not round_obj:
             raise EntityNotFoundException(message="Round not found.")
+        if room_id is not None and str(room_id) != str(round_obj.room_id):
+            raise ValidationException(message="Round does not belong to the specified room.")
 
-        player = TeenPattiPlayer.objects.select_for_update().filter(round=round_obj, user=user).first()
-        if not player:
+        all_players = list(
+            TeenPattiPlayer.objects.select_for_update()
+            .filter(round=round_obj).select_related('user').order_by('seat_number')
+        )
+        caller_player = next((p for p in all_players if p.user_id == getattr(user, 'id', None)), None)
+        is_admin = bool(
+            getattr(user, 'is_admin_role', False)
+            or getattr(user, 'is_staff', False)
+            or getattr(user, 'is_superuser', False)
+        )
+        if not caller_player and not is_admin:
             raise EntityNotFoundException(message="Player not found in this round.")
 
         from apps.wallets.models import Wallet, WalletTransaction
         from apps.agents.commission_service import AgentCommissionService
 
-        wallet, _ = Wallet.objects.get_or_create(user=user)
-        wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
-
         if round_obj.status == TeenPattiRoundStatus.COMPLETED:
+            wallet = Wallet.objects.filter(user=caller_player.user if caller_player else user).first()
             return {
                 'round_id': round_obj.id,
                 'already_settled': True,
-                'wallet_balance': float(wallet.available_coins),
-                'locked_balance': float(wallet.locked_coins),
+                'wallet_balance': float(wallet.available_coins) if wallet else 0.0,
+                'locked_balance': float(wallet.locked_coins) if wallet else 0.0,
             }
 
-        locked_amt = Decimal(str(player.locked_amount or 0))
+        # --- Authoritative winner determination -----------------------------
+        hands = list(
+            TeenPattiPlayerHand.objects.filter(player__round=round_obj)
+            .select_related('player', 'player__user')
+        )
+        eligible_hands = [h for h in hands if h.player.status != TeenPattiPlayerStatus.PACKED]
+        winner_player = None
+        authoritative_hand = None
+
+        if len(eligible_hands) >= 2:
+            best = eligible_hands[0]
+            for hand in eligible_hands[1:]:
+                if compare_hands(decrypt_cards(hand.encrypted_cards), decrypt_cards(best.encrypted_cards)) > 0:
+                    best = hand
+            winner_player = best.player
+            authoritative_hand = best.hand_label or 'Teen Patti Showdown'
+            settlement = cls._finalize_winner(round_obj, winner_player, authoritative_hand)
+            settlement['is_win'] = bool(caller_player and caller_player.user_id == winner_player.user_id)
+            return settlement
+
+        # Single player against bots (or no dealt hands): the server-controlled
+        # 10-round USER/BOT pattern (plus any admin override) decides the winner.
+        from apps.games.services.result_control_service import GameResultControlService
+        winning_side, _tag = GameResultControlService.resolve_round_outcome(
+            game_type='TEENPATTI',
+            round_id=str(round_obj.id),
+            user_selection='USER',
+            all_sides=['USER', 'BOT'],
+        )
+        all_folded = bool(all_players) and all(
+            p.status == TeenPattiPlayerStatus.PACKED for p in all_players
+        )
+        # If every seated player folded, stored state says there is no winner.
+        is_win = (winning_side == 'USER' and bool(caller_player) and not all_folded)
+        if hands:
+            authoritative_hand = hands[0].hand_label or 'Teen Patti Showdown'
+        else:
+            authoritative_hand = winning_hand or 'Teen Patti Showdown'
+
+        player_to_settle = caller_player or next(
+            (p for p in all_players if p.status != TeenPattiPlayerStatus.PACKED), None
+        )
+        if not player_to_settle:
+            raise ValidationException(message="No active player to settle for this round.")
+
+        settle_user = player_to_settle.user
+        locked_amt = Decimal(str(player_to_settle.locked_amount or 0))
+        stake_total = sum((Decimal(str(p.locked_amount or 0)) for p in all_players), Decimal('0.00'))
+        gross_payout = min(Decimal(str(round_obj.pot_amount or 0)), stake_total) if is_win else Decimal('0.00')
+
+        wallet, _ = Wallet.objects.get_or_create(user=settle_user)
+        wallet = Wallet.objects.select_for_update().get(pk=wallet.pk)
+
         if locked_amt > Decimal('0.00'):
             deduct = min(wallet.locked_coins, locked_amt)
             locked_before = wallet.locked_coins
             wallet.locked_coins = locked_before - deduct
             wallet.save(update_fields=['locked_coins', 'updated_at'])
-
             WalletTransaction.objects.create(
                 wallet=wallet,
-                user=user,
+                user=settle_user,
                 transaction_type=WalletTransaction.TransactionType.UNLOCK if is_win else WalletTransaction.TransactionType.DEBIT,
                 category=WalletTransaction.Category.GAME_BET,
                 amount=deduct,
@@ -928,29 +1025,31 @@ class TeenPattiGameService:
 
         net_payout = Decimal('0.00')
         commission_deducted = Decimal('0.00')
-        win_amount = Decimal(str(win_amount or 0))
-
-        if is_win and win_amount > Decimal('0.00'):
+        if is_win and gross_payout > Decimal('0.00'):
             dist = AgentCommissionService.distribute_win_with_commission(
-                user=user,
-                gross_payout=win_amount,
+                user=settle_user,
+                gross_payout=gross_payout,
                 reference_id=f"TP-WIN-{round_obj.round_code}",
-                description=f"Teen Patti Win ({winning_hand}) - {round_obj.round_code}",
+                description=f"Teen Patti Win ({authoritative_hand}) - {round_obj.round_code}",
                 category=WalletTransaction.Category.GAME_WIN,
             )
             net_payout = dist['net_user_payout']
             commission_deducted = dist['commission_amount']
             wallet = dist['user_wallet']
-            player.status = TeenPattiPlayerStatus.WON
+            player_to_settle.status = TeenPattiPlayerStatus.WON
         else:
-            player.status = TeenPattiPlayerStatus.PACKED if player.status == TeenPattiPlayerStatus.PACKED else TeenPattiPlayerStatus.SHOW_LOST
+            player_to_settle.status = (
+                TeenPattiPlayerStatus.PACKED
+                if player_to_settle.status == TeenPattiPlayerStatus.PACKED
+                else TeenPattiPlayerStatus.SHOW_LOST
+            )
 
-        player.locked_amount = Decimal('0.00')
-        player.save(update_fields=['status', 'locked_amount', 'updated_at'])
+        player_to_settle.locked_amount = Decimal('0.00')
+        player_to_settle.save(update_fields=['status', 'locked_amount', 'updated_at'])
 
         round_obj.status = TeenPattiRoundStatus.COMPLETED
-        round_obj.winner_user = user if is_win else None
-        round_obj.winning_hand_name = winning_hand
+        round_obj.winner_user = settle_user if is_win else None
+        round_obj.winning_hand_name = authoritative_hand
         round_obj.completed_at = timezone.now()
         round_obj.save(update_fields=['status', 'winner_user', 'winning_hand_name', 'completed_at', 'updated_at'])
 
@@ -959,7 +1058,7 @@ class TeenPattiGameService:
 
         TeenPattiSettlementLog.objects.create(
             round=round_obj,
-            user=user,
+            user=settle_user,
             outcome='WIN' if is_win else 'LOSS',
             locked_before=locked_amt,
             payout=net_payout,
@@ -971,17 +1070,20 @@ class TeenPattiGameService:
             round_obj=round_obj,
             details={
                 'is_win': is_win,
-                'gross_win': float(win_amount),
+                'gross_win': float(gross_payout),
                 'commission_deducted': float(commission_deducted),
                 'net_payout': float(net_payout),
+                'outcome_source': 'SERVER',
             },
             ip_address=ip_address,
         )
+        TeenPattiRedisCache.clear_round_state(round_obj.round_code)
 
         return {
             'round_id': round_obj.id,
             'round_code': round_obj.round_code,
             'is_win': is_win,
+            'winning_hand': authoritative_hand,
             'net_payout': float(net_payout),
             'commission_deducted': float(commission_deducted),
             'wallet_balance': float(wallet.available_coins),

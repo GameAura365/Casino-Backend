@@ -830,8 +830,8 @@ class UserCurrentActiveRoomView(APIView):
 class AdminMatchRoomListCreateView(APIView):
     """
     Admin endpoints for managing and creating platform match rooms.
-    GET /api/rooms/admin/ -> list match rooms
-    POST /api/rooms/admin/ -> create match room
+    GET /api/rooms/admin/matches/ -> list match rooms
+    POST /api/rooms/admin/matches/ -> create match room
     """
     permission_classes = [permissions.AllowAny]
 
@@ -870,9 +870,9 @@ class AdminMatchRoomListCreateView(APIView):
 class AdminMatchRoomActionView(APIView):
     """
     Admin action endpoints for room simulate-join, reset, and delete.
-    POST /api/rooms/admin/<room_id>/simulate-join/
-    POST /api/rooms/admin/<room_id>/reset-joined/
-    DELETE /api/rooms/admin/<room_id>/
+    POST /api/rooms/admin/matches/<room_id>/simulate-join/
+    POST /api/rooms/admin/matches/<room_id>/reset-joined/
+    DELETE /api/rooms/admin/matches/<room_id>/
     """
     permission_classes = [permissions.AllowAny]
 

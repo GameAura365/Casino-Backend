@@ -59,11 +59,11 @@ from apps.agents.views import (
     AgentUserCoinRequestsView,
     AgentApproveUserCoinRequestView,
     AgentRejectUserCoinRequestView,
-    SeamlessAgentTokenView,
     AgentCommissionListView,
     AdminCommissionListView,
+    AgentUserChangePasswordView,
 )
-from apps.users.views import UserGameActivityView
+from apps.users.views import SeamlessAgentTokenView, UserGameActivityView
 from apps.wallets.views import (
     WalletBalanceView,
     UserCoinPurchaseRequestListCreateView,
@@ -180,6 +180,12 @@ urlpatterns = [
     # Modular Monolith Legacy Aliases (Rule 16 & 17: Zero Business Breaking)
     # ========================================================================
     path('api/accounts/', include('apps.accounts.urls', namespace='legacy-accounts')),
+    # Shadow the legacy agent seamless-token route with the authenticated view.
+    path(
+        'api/agents/seamless-token/',
+        SeamlessAgentTokenView.as_view(),
+        name='agent-seamless-token-legacy-secure',
+    ),
     path('api/agents/', include('apps.agents.urls', namespace='legacy-agents')),
     path('api/wallets/', include('apps.wallets.urls', namespace='legacy-wallets')),
     path('api/transactions/', include('apps.transactions.urls', namespace='legacy-transactions')),
@@ -243,6 +249,7 @@ urlpatterns = [
     path('api/agent/users/<int:user_id>/', AgentUserDetailUpdateView.as_view(), name='agent-user-detail-direct'),
     path('api/agent/users/<int:user_id>/status/', AgentUserToggleStatusView.as_view(), name='agent-user-status-direct'),
     path('api/agent/users/<int:user_id>/toggle-status/', AgentUserToggleStatusView.as_view(), name='agent-user-toggle-status-direct'),
+    path('api/agent/users/<int:user_id>/change-password/', AgentUserChangePasswordView.as_view(), name='agent-user-change-password-direct'),
     path('api/agent/coin-requests/', AgentCoinRequestListCreateView.as_view(), name='agent-coin-requests-direct'),
     path('api/agent/coin-requests/<str:request_id>/', AgentCoinRequestDetailView.as_view(), name='agent-coin-requests-detail-direct'),
     path('api/agent/notifications/', NotificationListView.as_view(), name='agent-notifications-direct'),

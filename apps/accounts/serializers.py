@@ -2,6 +2,7 @@
 Serializers for Authentication, Registration, Profiles, and Password Management.
 """
 import re
+import uuid
 from decimal import Decimal
 from django.contrib.auth import authenticate, get_user_model
 from rest_framework import serializers
@@ -344,7 +345,7 @@ class BaseRoleLoginSerializer(serializers.Serializer):
             if not user.is_agent_role:
                 raise serializers.ValidationError({"error": "Access denied. Agent account required."})
         elif self.expected_role == User.Role.USER:
-            if user.role not in [User.Role.USER, User.Role.AGENT]:
+            if not user.is_user_role:
                 raise serializers.ValidationError({"error": "Access denied. Player/User account required."})
 
         # Generate SimpleJWT tokens

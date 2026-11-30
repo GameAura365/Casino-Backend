@@ -3,6 +3,7 @@ Django settings for core project - Coin-based Multiplayer Gaming Platform Backen
 """
 
 import os
+import secrets
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -20,10 +21,9 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
-SECRET_KEY = os.getenv(
-    'SECRET_KEY',
-    'django-insecure-gaming-platform-super-secret-key-change-in-production-123456'
-)
+# No hardcoded fallback: production must supply SECRET_KEY. When absent (local
+# development/test only), use a per-process ephemeral key; it is never logged.
+SECRET_KEY = os.getenv('SECRET_KEY') or secrets.token_urlsafe(64)
 
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 't')
 

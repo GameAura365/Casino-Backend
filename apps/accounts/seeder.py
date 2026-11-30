@@ -5,10 +5,23 @@ credentials and wallets in the local SQLite database.
 """
 from decimal import Decimal
 import logging
+import os
+import secrets
+
 from django.db import transaction
 from django.contrib.auth import get_user_model
 
 logger = logging.getLogger(__name__)
+
+
+def _configured_seed_password(env_name):
+    """Return an operator-provided seed password, or None when not configured."""
+    return (os.getenv(env_name) or '').strip() or None
+
+
+def _generated_seed_password():
+    """Generate a strong random password locally; it is never logged or printed."""
+    return f"{secrets.token_urlsafe(18)}Aa1!"
 
 
 def seed_essential_accounts(verbosity=1):
@@ -28,9 +41,9 @@ def seed_essential_accounts(verbosity=1):
         'email': 'admin@aura365.exchange',
         'phone': '+919800000001',
         'name': 'Aura Administrator',
-        'password': 'Admin@123',
         'role': User.Role.ADMIN,
     }
+    admin_password = _configured_seed_password('SEED_ADMIN_PASSWORD')
 
     try:
         with transaction.atomic():
@@ -44,7 +57,7 @@ def seed_essential_accounts(verbosity=1):
                     email=admin_data['email'],
                     phone=admin_data['phone'],
                     name=admin_data['name'],
-                    password=admin_data['password'],
+                    password=admin_password or _generated_seed_password(),
                     role=User.Role.ADMIN,
                     is_staff=True,
                     is_superuser=True,
@@ -59,12 +72,14 @@ def seed_essential_accounts(verbosity=1):
                 admin_user.is_verified = True
                 admin_user.must_change_password = False
                 admin_user.is_first_login = False
-                admin_user.set_password(admin_data['password'])
+                # Preserve an existing password unless one was explicitly configured.
+                if admin_password:
+                    admin_user.set_password(admin_password)
                 admin_user.save()
 
             Wallet.objects.get_or_create(user=admin_user)
             if verbosity > 0:
-                print(f"✅ Admin account ready: {admin_user.username} (Password: Admin@123)")
+                print(f"✅ Admin account ready: {admin_user.username}")
     except Exception as exc:
         logger.warning(f"Failed to seed admin: {exc}")
 
@@ -75,7 +90,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'agent@gmail.com',
             'phone': '4578502987',
             'name': 'Agent Burrapadu',
-            'password': 'Burrapadu@123',
             'coins': Decimal('50000.00'),
             'code': 'AG4578BURRA'
         },
@@ -84,7 +98,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'operator1@aura365.exchange',
             'phone': '9876501234',
             'name': 'Master Operator Agent',
-            'password': 'Admin@123',
             'coins': Decimal('50000.00'),
             'code': 'AGOP1001'
         }
@@ -92,6 +105,7 @@ def seed_essential_accounts(verbosity=1):
 
     for ag in agents_data:
         try:
+            agent_password = _configured_seed_password('SEED_AGENT_PASSWORD')
             with transaction.atomic():
                 agent_user = (
                     User.objects.filter(username__iexact=ag['username']).first()
@@ -104,7 +118,7 @@ def seed_essential_accounts(verbosity=1):
                         email=ag['email'],
                         phone=ag['phone'],
                         name=ag['name'],
-                        password=ag['password'],
+                        password=agent_password or _generated_seed_password(),
                         role=User.Role.AGENT,
                         is_active=True,
                         is_verified=True
@@ -119,7 +133,8 @@ def seed_essential_accounts(verbosity=1):
                     agent_user.is_verified = True
                     agent_user.must_change_password = False
                     agent_user.is_first_login = False
-                    agent_user.set_password(ag['password'])
+                    if agent_password:
+                        agent_user.set_password(agent_password)
                     agent_user.save()
 
                 AgentProfile.objects.get_or_create(
@@ -141,7 +156,7 @@ def seed_essential_accounts(verbosity=1):
                         w.save(update_fields=['available_coins'])
 
                 if verbosity > 0:
-                    print(f"✅ Agent account ready: {agent_user.username} | Phone: {agent_user.phone} (Password: {ag['password']})")
+                    print(f"✅ Agent account ready: {agent_user.username} | Phone: {agent_user.phone}")
         except Exception as exc:
             logger.warning(f"Failed to seed agent {ag['username']}: {exc}")
 
@@ -152,7 +167,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'player_one_99@aura365.exchange',
             'phone': '9876599888',
             'name': 'Player One',
-            'password': 'Player@123',
             'coins': Decimal('1500.00'),
             'agent_username': 'agent'
         },
@@ -161,7 +175,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'rohit.sharma@aura365.exchange',
             'phone': '9812345678',
             'name': 'Rohit Sharma',
-            'password': 'User@123',
             'coins': Decimal('5000.00'),
             'agent_username': 'operator1'
         },
@@ -170,7 +183,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'burrapadu@gmail.com',
             'phone': '9898675654',
             'name': 'Burrapadu Player',
-            'password': 'User@123',
             'coins': Decimal('5000.00'),
             'agent_username': 'agent'
         },
@@ -179,7 +191,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'srihasuu@gmail.com',
             'phone': '8519957968',
             'name': 'Srihasuu Player',
-            'password': 'User@123',
             'coins': Decimal('5000.00'),
             'agent_username': 'operator1'
         },
@@ -188,7 +199,6 @@ def seed_essential_accounts(verbosity=1):
             'email': 'first_user@aura365.exchange',
             'phone': '9876543210',
             'name': 'Player One Mock',
-            'password': 'User@123',
             'coins': Decimal('50000.00'),
             'agent_username': None
         }
@@ -196,6 +206,7 @@ def seed_essential_accounts(verbosity=1):
 
     for usr in users_data:
         try:
+            user_password = _configured_seed_password('SEED_USER_PASSWORD')
             with transaction.atomic():
                 player = (
                     User.objects.filter(username__iexact=usr['username']).first()
@@ -208,7 +219,7 @@ def seed_essential_accounts(verbosity=1):
                         email=usr['email'],
                         phone=usr['phone'],
                         name=usr['name'],
-                        password=usr['password'],
+                        password=user_password or _generated_seed_password(),
                         role=User.Role.USER,
                         is_active=True,
                         is_verified=True
@@ -223,7 +234,8 @@ def seed_essential_accounts(verbosity=1):
                     player.is_verified = True
                     player.must_change_password = False
                     player.is_first_login = False
-                    player.set_password(usr['password'])
+                    if user_password:
+                        player.set_password(user_password)
                     player.save()
 
                 profile, _ = UserProfile.objects.get_or_create(user=player)
@@ -247,6 +259,6 @@ def seed_essential_accounts(verbosity=1):
                         w.save(update_fields=['available_coins'])
 
                 if verbosity > 0:
-                    print(f"✅ Player account ready: {player.username} | Phone: {player.phone} (Password: {usr['password']})")
+                    print(f"✅ Player account ready: {player.username} | Phone: {player.phone}")
         except Exception as exc:
             logger.warning(f"Failed to seed user {usr['username']}: {exc}")

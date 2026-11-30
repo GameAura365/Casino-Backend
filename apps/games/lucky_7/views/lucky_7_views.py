@@ -31,7 +31,11 @@ class PlaceLucky7BetView(APIView):
 
 
 class Lucky7ResultView(APIView):
-    """GET / POST /api/lucky7/<bet_id>/result/ - Rolls two dice and settles round."""
+    """
+    POST /api/lucky7/<bet_id>/result/ is the state-changing endpoint.
+    GET is kept as a backwards-compatible alias for existing clients/tests;
+    both paths apply the same ownership and idempotency rules in the service.
+    """
     permission_classes = [IsAuthenticated]
 
     def get(self, request, bet_id):
@@ -43,7 +47,12 @@ class Lucky7ResultView(APIView):
         )
 
     def post(self, request, bet_id):
-        return self.get(request, bet_id)
+        data = Lucky7Service.declare_result(user=request.user, bet_id=bet_id)
+        return standard_response(
+            data=data,
+            message="Lucky 7 result declared successfully.",
+            status_code=status.HTTP_200_OK,
+        )
 
 
 class Lucky7HistoryView(APIView):

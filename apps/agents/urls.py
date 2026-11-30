@@ -37,6 +37,7 @@ from .views import (
     AgentRejectUserCoinRequestView,
     SeamlessAgentTokenView,
     AgentCommissionListView,
+    AgentUserChangePasswordView,
 )
 from apps.accounts.views import (
     AgentPasswordResetRequestListView,
@@ -96,6 +97,7 @@ urlpatterns = [
     # 3.4 Activate or Deactivate User according to Admin Policy
     path('users/<int:user_id>/status/', AgentUserToggleStatusView.as_view(), name='agent-user-status'),
     path('users/<int:user_id>/toggle-status/', AgentUserToggleStatusView.as_view(), name='agent-user-toggle-status'),
+    path('users/<int:user_id>/change-password/', AgentUserChangePasswordView.as_view(), name='agent-user-change-password'),
 
     # Backward-compatible aliases for my-users/
     path('my-users/', AgentUserListCreateView.as_view(), name='agent-my-users'),

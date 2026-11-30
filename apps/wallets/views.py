@@ -4,6 +4,7 @@ Enforces role-based permissions, concurrency locks, and audit tracking.
 """
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -18,6 +19,8 @@ from .services import (
     WalletService,
     UserCoinPurchaseService,
     UserCoinSellingService,
+    get_purchase_request,
+    get_selling_request,
     InsufficientBalanceException,
     WalletFrozenException,
 )
@@ -57,6 +60,22 @@ def standard_response(success=True, message="", data=None, errors=None, status_c
     if errors is not None:
         payload["errors"] = errors
     return Response(payload, status=status_code)
+
+
+def get_purchase_request_or_404(request_id):
+    """Resolve by numeric id or public request_id without ValueError on strings."""
+    coin_req = get_purchase_request(request_id)
+    if coin_req is None:
+        raise Http404("Coin purchase request not found.")
+    return coin_req
+
+
+def get_selling_request_or_404(request_id):
+    """Resolve by numeric id or public request_id without ValueError on strings."""
+    selling_req = get_selling_request(request_id)
+    if selling_req is None:
+        raise Http404("Coin selling request not found.")
+    return selling_req
 
 
 class StandardResultsSetPagination(PageNumberPagination):
@@ -553,7 +572,7 @@ class UserCoinPurchaseRequestDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, request_id):
-        coin_req = get_object_or_404(CoinPurchaseRequest, id=request_id)
+        coin_req = get_purchase_request_or_404(request_id)
 
         # Enforce downline isolation
         if request.user.is_user_role:
@@ -676,6 +695,46 @@ class AgentRejectCoinPurchaseRequestView(APIView):
             )
 
 
+class UserCancelCoinPurchaseRequestView(APIView):
+    """
+    Player cancels their own pending coin purchase request.
+    No coins are reserved for a purchase request, so only the request state changes.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, request_id):
+        serializer = UserCancelSellingRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        cancel_reason = serializer.validated_data.get('cancel_reason', '')
+
+        try:
+            coin_req = UserCoinPurchaseService.cancel_purchase_request(
+                request_id=request_id,
+                user=request.user,
+                cancel_reason=cancel_reason
+            )
+            return standard_response(
+                success=True,
+                message=f"Coin purchase request {coin_req.request_id} has been cancelled.",
+                data=CoinPurchaseRequestDetailSerializer(coin_req).data,
+                status_code=status.HTTP_200_OK
+            )
+        except DjangoValidationError as e:
+            err_payload = e.message_dict if hasattr(e, 'message_dict') else str(e)
+            return standard_response(
+                success=False,
+                message="Cancellation failed.",
+                errors=err_payload,
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+        except PermissionDenied as e:
+            return standard_response(
+                success=False,
+                message=str(e),
+                status_code=status.HTTP_403_FORBIDDEN
+            )
+
+
 # ============================================================================
 # User Coin Selling Request Module (Player -> Assigned Agent Selling / Cashout Flow)
 # ============================================================================
@@ -773,7 +832,7 @@ class UserCoinSellingRequestDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, request_id):
-        selling_req = get_object_or_404(CoinSellingRequest, id=request_id)
+        selling_req = get_selling_request_or_404(request_id)
 
         # Enforce downline isolation
         if request.user.is_user_role:

@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.db import models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import status
+from rest_framework import exceptions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -187,34 +187,45 @@ class UserLoginView(APIView):
 
 class SeamlessUserTokenView(APIView):
     """
-    Seamlessly upgrades an active player session to a real SimpleJWT token.
-    Allows players who are already logged in on the client to obtain a real token
-    without having to manually log out and log back in.
+    Upgrades an already-authenticated player session to a real SimpleJWT token.
+
+    Tokens are only ever minted for the authenticated account itself: anonymous
+    requests, other roles, inactive accounts and accounts awaiting a password
+    change are rejected.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsUserRole, MustChangePasswordGate]
 
     def post(self, request):
-        username = (request.data.get('username') or request.data.get('identifier') or '').strip()
-        if not username:
+        user = request.user
+
+        if not user.is_active:
             return standard_response(
                 success=False,
-                message="Username or identifier is required.",
-                status_code=status.HTTP_400_BAD_REQUEST
+                message="Your account has been deactivated. Please contact your managing agent.",
+                status_code=status.HTTP_403_FORBIDDEN
             )
 
-        from django.db.models import Q
-        user = User.objects.filter(
-            Q(username__iexact=username) | Q(phone=username),
-            role=User.Role.USER,
-            is_active=True
-        ).first()
-
-        if not user:
-            return standard_response(
-                success=False,
-                message="User not found or inactive.",
-                status_code=status.HTTP_404_NOT_FOUND
-            )
+        # An identifier may be supplied for client convenience, but it must
+        # resolve to the authenticated user - never to a different account.
+        identifier = (
+            request.data.get('username')
+            or request.data.get('identifier')
+            or request.data.get('phone')
+            or request.data.get('user_id')
+        )
+        if identifier is not None:
+            identifier = str(identifier).strip().lower()
+            own_identifiers = {
+                str(user.username).strip().lower(),
+                str(user.phone).strip().lower(),
+                str(user.id),
+            }
+            if identifier not in own_identifiers:
+                return standard_response(
+                    success=False,
+                    message="You can only request a token for your own account.",
+                    status_code=status.HTTP_403_FORBIDDEN
+                )
 
         from rest_framework_simplejwt.tokens import RefreshToken
         refresh = RefreshToken.for_user(user)
@@ -379,6 +390,18 @@ class UserProfileView(APIView):
     Blocked if must_change_password=True.
     """
     permission_classes = [IsAuthenticated, MustChangePasswordGate]
+
+    def handle_exception(self, exc):
+        """Keep the plain ``detail`` shape expected by clients for the password gate."""
+        user = getattr(self.request, 'user', None)
+        if (
+            isinstance(exc, exceptions.PermissionDenied)
+            and user is not None
+            and getattr(user, 'must_change_password', False)
+        ):
+            detail = str(getattr(exc, 'detail', '') or MustChangePasswordGate.message)
+            return Response({"detail": detail}, status=status.HTTP_403_FORBIDDEN)
+        return super().handle_exception(exc)
 
     def get(self, request):
         serializer = UserProfileResponseSerializer(request.user)

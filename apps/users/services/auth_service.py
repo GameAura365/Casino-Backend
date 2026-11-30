@@ -30,7 +30,7 @@ class AuthService:
 
     @classmethod
     def generate_seamless_token(cls, username_or_id: str, expected_role: str = None) -> tuple:
-        """Generates fresh JWT tokens for active user/agent session."""
+        """Generates fresh JWT tokens for an active, authorized user/agent session."""
         identifier = str(username_or_id).strip()
         user = UserRepository.get_by_username(identifier)
         if not user and identifier.isdigit():
@@ -38,6 +38,15 @@ class AuthService:
 
         if not user:
             raise EntityNotFoundException(message=f"Account '{identifier}' does not exist.")
+
+        if not user.is_active:
+            raise ValidationException(message="Your account has been deactivated. Please contact support.")
+
+        if expected_role and user.role != expected_role:
+            raise ValidationException(message=f"Access denied: Not authorized for {expected_role} portal.")
+
+        if getattr(user, 'must_change_password', False):
+            raise ValidationException(message="Password change required before a token can be issued.")
 
         tokens = get_tokens_for_user(user)
         return user, tokens
