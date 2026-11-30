@@ -690,7 +690,17 @@ class AgentPasswordResetApproveView(APIView):
         )
 
         target_user = reset_req.user
-        temp_password = generate_temporary_password()
+        custom_pwd = (request.data.get('new_password') or request.data.get('password') or '').strip()
+        if custom_pwd:
+            if len(custom_pwd) < 8 or not any(c.isdigit() for c in custom_pwd) or not any(c.isalpha() for c in custom_pwd):
+                return standard_response(
+                    success=False,
+                    message="Password must be at least 8 characters and contain at least one letter and one number.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            temp_password = custom_pwd
+        else:
+            temp_password = generate_temporary_password()
 
         # Update target user password and require change on next login
         target_user.set_password(temp_password)
