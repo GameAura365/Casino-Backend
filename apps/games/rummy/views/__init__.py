@@ -8,7 +8,13 @@ from .game_views import (
     RummyGameStatusView,
     RummyGameResultView,
 )
-from .wallet_views import RummyWalletBalanceView, RummyWalletHistoryView
+from .wallet_views import (
+    RummyWalletBalanceView,
+    RummyWalletHistoryView,
+    RummyTableBuyInView,
+    RummyTableSettleWinView,
+    RummyTableActionView,
+)
 
 __all__ = [
     'RummyRoomListView',
@@ -22,5 +28,8 @@ __all__ = [
     'RummyGameResultView',
     'RummyWalletBalanceView',
     'RummyWalletHistoryView',
+    'RummyTableBuyInView',
+    'RummyTableSettleWinView',
+    'RummyTableActionView',
 ]
 

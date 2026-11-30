@@ -15,6 +15,9 @@ from .views import (
     RummyStartGameView,
     RummyWalletBalanceView,
     RummyWalletHistoryView,
+    RummyTableBuyInView,
+    RummyTableSettleWinView,
+    RummyTableActionView,
 )
 
 app_name = 'rummy'
@@ -31,5 +34,8 @@ urlpatterns = [
     path('game/result/', RummyGameResultView.as_view(), name='game-result'),
     path('wallet/balance/', RummyWalletBalanceView.as_view(), name='wallet-balance'),
     path('wallet/history/', RummyWalletHistoryView.as_view(), name='wallet-history'),
+    path('table/buy-in/', RummyTableBuyInView.as_view(), name='table-buy-in'),
+    path('table/settle-win/', RummyTableSettleWinView.as_view(), name='table-settle-win'),
+    path('table/action/', RummyTableActionView.as_view(), name='table-action'),
 ]
 
