@@ -303,6 +303,14 @@ class AndhraBharService:
             payout_amount = dist['net_user_payout']
             commission_amount = dist['commission_amount']
             wallet = dist['user_wallet']
+        elif not is_win and game_round.bet_amount > Decimal('0.00'):
+            from apps.agents.commission_service import AgentCommissionService
+            AgentCommissionService.credit_admin_loss(
+                user=game_round.user,
+                loss_amount=game_round.bet_amount,
+                reference_id=f"AB-LOSS-{game_round.game_id}",
+                description=f"Andhra Bhar Loss on {game_round.selected_side} (Game #{game_round.game_id})",
+            )
 
         # Complete round in database
         AndhraBharRepository.complete_game(

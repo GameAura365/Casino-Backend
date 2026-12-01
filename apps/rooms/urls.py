@@ -9,6 +9,8 @@ from .views import (
     AdminMatchRoomListCreateView,
     AdminBannerListCreateView,
     AdminBannerDetailView,
+    PublicScheduledRoomListView,
+    PublicScheduledRoomOpenCheckView,
     PublicGameRoomDetailView,
     PublicGameRoomListView,
     PublicHeroBannersView,
@@ -75,6 +77,8 @@ urlpatterns = [
     # ========================================================================
     path('hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners'),
     path('hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias'),
+    path('scheduled/', PublicScheduledRoomListView.as_view(), name='public-scheduled-rooms'),
+    path('scheduled/<str:room_id>/open/', PublicScheduledRoomOpenCheckView.as_view(), name='public-scheduled-room-open'),
 
     # ========================================================================
     # Admin CMS Banners Management Endpoints

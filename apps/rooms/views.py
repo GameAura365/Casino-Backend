@@ -1029,6 +1029,17 @@ class AdminBannerDetailView(APIView):
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
+
+        return standard_response(
+            success=True,
+            message=msg,
+            data={
+                "can_open": True,
+                "room": dto,
+            },
+            status_code=status.HTTP_200_OK,
+        )
+
     def delete(self, request, slot_id):
         try:
             banners = AdminBannerService.remove_banner(slot_id)
@@ -1044,6 +1055,66 @@ class AdminBannerDetailView(APIView):
                 message=str(e),
                 status_code=status.HTTP_400_BAD_REQUEST
             )
+
+
+class PublicScheduledRoomListView(APIView):
+    """
+    GET /api/rooms/scheduled/
+    Lists Admin-created scheduled rooms for the User Panel with live open-time status.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        rooms = AdminMatchRoomService.list_matches()
+        data = [AdminMatchRoomService.format_match_dto(r) for r in rooms]
+        return standard_response(
+            success=True,
+            message="Scheduled rooms retrieved successfully.",
+            data={"rooms": data, "count": len(data)},
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class PublicScheduledRoomOpenCheckView(APIView):
+    """
+    GET /api/rooms/scheduled/<room_id>/open/
+    Checks whether the current server time matches/exceeds the Admin's scheduled time.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, room_id: str):
+        try:
+            room = AdminMatchRoomService.resolve_room(room_id)
+        except Exception:
+            return standard_response(
+                success=False,
+                message="Scheduled room not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        is_open, scheduled_dt, msg = AdminMatchRoomService.check_room_open_time(room)
+        dto = AdminMatchRoomService.format_match_dto(room)
+        if not is_open:
+            return standard_response(
+                success=False,
+                message=msg,
+                data={
+                    "can_open": False,
+                    "room": dto,
+                    "scheduled_time": scheduled_dt.isoformat() if scheduled_dt else None,
+                },
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        return standard_response(
+            success=True,
+            message=msg,
+            data={
+                "can_open": True,
+                "room": dto,
+            },
+            status_code=status.HTTP_200_OK,
+        )
 
 
 

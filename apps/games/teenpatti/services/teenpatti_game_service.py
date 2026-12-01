@@ -1043,6 +1043,14 @@ class TeenPattiGameService:
                 if player_to_settle.status == TeenPattiPlayerStatus.PACKED
                 else TeenPattiPlayerStatus.SHOW_LOST
             )
+            lost_amt = locked_amt or Decimal('0.00')
+            if lost_amt > Decimal('0.00'):
+                AgentCommissionService.credit_admin_loss(
+                    user=settle_user,
+                    loss_amount=lost_amt,
+                    reference_id=f"TP-LOSS-{round_obj.round_code}-{settle_user.id}",
+                    description=f"Teen Patti Loss ({round_obj.round_code})",
+                )
 
         player_to_settle.locked_amount = Decimal('0.00')
         player_to_settle.save(update_fields=['status', 'locked_amount', 'updated_at'])

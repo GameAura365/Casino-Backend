@@ -160,6 +160,62 @@ class AgentCommissionService:
             'user_wallet': user_wallet,
         }
 
+    @classmethod
+    @transaction.atomic
+    def credit_admin_loss(
+        cls,
+        user,
+        loss_amount: Decimal,
+        reference_id: str,
+        description: str,
+    ) -> None:
+        """
+        Idempotently credits lost player coins to Platform Admin's wallet.
+        """
+        loss_amount = Decimal(str(loss_amount or 0)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        if loss_amount <= Decimal('0.00'):
+            return
+
+        from django.contrib.auth import get_user_model
+        from django.db.models import Q
+        User = get_user_model()
+
+        admin_user = (
+            User.objects
+            .filter(is_active=True)
+            .filter(Q(role='ADMIN') | Q(is_superuser=True))
+            .order_by('id')
+            .first()
+        )
+        if not admin_user or admin_user.id == user.id:
+            return
+
+        loss_ref = f"LOSS-{reference_id}"[:100]
+        if WalletTransaction.objects.filter(user=admin_user, reference_id=loss_ref).exists():
+            return
+
+        admin_wallet, _ = Wallet.objects.get_or_create(user=admin_user)
+        admin_wallet = Wallet.objects.select_for_update().get(pk=admin_wallet.pk)
+        a_avail_before = admin_wallet.available_coins
+        a_locked = admin_wallet.locked_coins
+        admin_wallet.available_coins += loss_amount
+        admin_wallet.save(update_fields=['available_coins', 'updated_at'])
+
+        WalletTransaction.objects.create(
+            wallet=admin_wallet,
+            user=admin_user,
+            transaction_type=WalletTransaction.TransactionType.CREDIT,
+            category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+            amount=loss_amount,
+            available_balance_before=a_avail_before,
+            available_balance_after=admin_wallet.available_coins,
+            locked_balance_before=a_locked,
+            locked_balance_after=a_locked,
+            reference_id=loss_ref,
+            description=f"Admin game loss revenue from {user.username} ({description})"[:255],
+            performed_by=user,
+        )
+
     @staticmethod
     def _resolve_game_name(reference_id: str, description: str) -> str:
         ref = (reference_id or '').upper()
@@ -179,6 +235,8 @@ class AgentCommissionService:
     @staticmethod
     def _parse_rate(description: str, default_rate: Decimal) -> float:
         import re
+        if 'game loss revenue' in (description or '').lower():
+            return 100.0
         match = re.search(r'(?:Agent|Admin)\s+([\d.]+)%\s+win\s+commission', description or '', re.IGNORECASE)
         if match:
             try:
@@ -217,13 +275,19 @@ class AgentCommissionService:
         is_admin = getattr(agent_user, 'role', '') == 'ADMIN' or getattr(agent_user, 'is_superuser', False)
         owner_filter = (Q(user__role='ADMIN') | Q(user__is_superuser=True)) if is_admin else Q(user=agent_user)
 
+        desc_filter = (
+            (Q(description__icontains='win commission') | Q(description__icontains='game loss revenue'))
+            if is_admin
+            else Q(description__icontains='win commission')
+        )
+
         qs = (
             WalletTransaction.objects
             .select_related('performed_by')
             .filter(
                 owner_filter,
+                desc_filter,
                 transaction_type=WalletTransaction.TransactionType.CREDIT,
-                description__icontains='win commission',
             )
             .order_by('-created_at')
         )

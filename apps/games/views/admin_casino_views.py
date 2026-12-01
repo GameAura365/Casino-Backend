@@ -531,15 +531,16 @@ class AdminCasinoAnalyticsView(APIView):
             period_rows = [r for r in rows if r[0] >= since]
             total_bet = sum((r[1] for r in period_rows), Decimal('0.00'))
             total_payout = sum((r[2] for r in period_rows), Decimal('0.00'))
+            net_revenue = total_bet - total_payout
             bets_count = len(period_rows)
             wins_count = sum(1 for r in period_rows if r[3])
             win_rate = f"{(wins_count / bets_count * 100):.1f}%" if bets_count > 0 else "0.0%"
 
             day_map = {d: Decimal('0.00') for d in day_labels}
-            for dt, bet_amt, _, _ in rows:
+            for dt, bet_amt, payout_amt, _ in rows:
                 d = dt.date()
                 if d in day_map:
-                    day_map[d] += bet_amt
+                    day_map[d] += (bet_amt - payout_amt)
 
             chart_data = [
                 {'label': d.strftime('%d %b'), 'coins': float(day_map[d])}
@@ -547,8 +548,10 @@ class AdminCasinoAnalyticsView(APIView):
             ]
             return {
                 'name': name,
-                'revenueCoins': float(total_bet),
+                'revenueCoins': float(net_revenue),
+                'totalBetCoins': float(total_bet),
                 'betsCount': bets_count,
+                'winsCount': wins_count,
                 'playerPayoutCoins': float(total_payout),
                 'winRate': win_rate,
                 'chartData': chart_data,
@@ -606,8 +609,26 @@ class AdminCasinoAnalyticsView(APIView):
             'Rummy': build_game_entry('Rummy', rummy_rows),
         }
 
+        from apps.wallets.services import WalletService
+        from django.db.models import Q
+
+        admin_wallet = WalletService.get_or_create_wallet(request.user)
+        admin_txs = WalletTransaction.objects.filter(
+            Q(user__role='ADMIN') | Q(user__is_superuser=True),
+            transaction_type=WalletTransaction.TransactionType.CREDIT,
+            created_at__gte=since,
+        )
+        admin_commission_total = admin_txs.filter(description__icontains='win commission').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+        admin_loss_total = admin_txs.filter(description__icontains='game loss revenue').aggregate(s=Sum('amount'))['s'] or Decimal('0.00')
+
         return standard_response(
-            data={'period': period, 'games': games_payload},
+            data={
+                'period': period,
+                'adminWalletCoins': float(admin_wallet.available_coins),
+                'adminCommissionRevenue': float(admin_commission_total),
+                'adminLossRevenue': float(admin_loss_total),
+                'games': games_payload,
+            },
             message='Admin game-by-game analytics retrieved successfully.',
             status_code=status.HTTP_200_OK,
         )

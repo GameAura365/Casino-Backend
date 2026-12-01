@@ -280,3 +280,45 @@ class AllCasinoGamesE2EAuditTests(APITestCase):
         self.assertEqual(analytics_res.status_code, status.HTTP_200_OK)
         self.assertIn('Dragon Tiger', analytics_res.json()['data']['games'])
 
+    def test_07_scheduled_room_time_gate(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from zoneinfo import ZoneInfo
+
+        admin_token = self._login('/api/admin/login/', 'audit_admin', 'AuditPassword123!')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {admin_token}')
+
+        ist = ZoneInfo('Asia/Kolkata')
+        future_dt = (timezone.now().astimezone(ist) + timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M')
+        past_dt = (timezone.now().astimezone(ist) - timedelta(minutes=5)).strftime('%Y-%m-%dT%H:%M')
+
+        r_future = self.client.post(
+            '/api/admin/rooms/',
+            {'gameTitle': 'Dragon Tiger', 'dateTime': future_dt, 'minCoins': 100, 'maxCoins': 5000, 'seatingCapacity': 4},
+            format='json',
+        )
+        self.assertEqual(r_future.status_code, status.HTTP_201_CREATED)
+        future_id = r_future.json()['data']['id']
+
+        r_past = self.client.post(
+            '/api/admin/rooms/',
+            {'gameTitle': 'Teen Patti', 'dateTime': past_dt, 'minCoins': 100, 'maxCoins': 5000, 'seatingCapacity': 4},
+            format='json',
+        )
+        self.assertEqual(r_past.status_code, status.HTTP_201_CREATED)
+        past_id = r_past.json()['data']['id']
+
+        self.client.credentials()
+        list_res = self.client.get('/api/rooms/scheduled/')
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+
+        # Future room must NOT open (403 with scheduled time message)
+        chk_future = self.client.get(f'/api/rooms/scheduled/{future_id}/open/')
+        self.assertEqual(chk_future.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(chk_future.json()['data']['can_open'])
+
+        # Past/current room MUST open (200 with can_open=True)
+        chk_past = self.client.get(f'/api/rooms/scheduled/{past_id}/open/')
+        self.assertEqual(chk_past.status_code, status.HTTP_200_OK)
+        self.assertTrue(chk_past.json()['data']['can_open'])
+

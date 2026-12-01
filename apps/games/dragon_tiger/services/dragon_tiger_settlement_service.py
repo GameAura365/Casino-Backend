@@ -162,6 +162,12 @@ class DragonTigerSettlementService:
                 bet.win_status = DragonTigerWinStatus.LOSE
                 bet.payout = Decimal('0.00')
                 bet.save(update_fields=['win_status', 'payout', 'updated_at'])
+                AgentCommissionService.credit_admin_loss(
+                    user=bet.user,
+                    loss_amount=bet.amount,
+                    reference_id=f"DT-BET-{bet.id}",
+                    description=f"Dragon Tiger Loss on {bet.selection} (Round #{round_obj.round_number})",
+                )
 
             if user and bet.user_id == user.id:
                 user_bets_summary.append({

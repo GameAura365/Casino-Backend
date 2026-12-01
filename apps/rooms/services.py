@@ -1136,6 +1136,11 @@ class UserGameRoomService:
                 f"Room '{room.name}' match is currently {room.get_match_status_display()} and not accepting new players."
             )
 
+        # Enforce scheduled room open time set by Admin
+        is_open, _, open_msg = AdminMatchRoomService.check_room_open_time(room)
+        if not is_open:
+            raise RoomNotWaitingException(open_msg)
+
         # Prevent duplicate room joining
         active_participations = room.players.filter(
             user=user,
@@ -1495,11 +1500,48 @@ class AdminMatchRoomService:
             g = Game.objects.first()
         return g
 
+    @staticmethod
+    def parse_scheduled_datetime(date_time_str: str):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        if not date_time_str:
+            return None
+        raw = str(date_time_str).strip()
+        if raw.endswith('Z'):
+            raw = raw[:-1] + '+00:00'
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if timezone.is_naive(dt):
+            dt = dt.replace(tzinfo=ZoneInfo('Asia/Kolkata'))
+        return dt
+
+    @classmethod
+    def check_room_open_time(cls, room: GameRoom) -> tuple[bool, object, str]:
+        from zoneinfo import ZoneInfo
+
+        custom_rules = room.custom_rules or {}
+        date_time_str = custom_rules.get("date_time")
+        scheduled_dt = cls.parse_scheduled_datetime(date_time_str)
+        if not scheduled_dt:
+            return True, None, "Room is open now."
+
+        now = timezone.now()
+        local_dt = scheduled_dt.astimezone(ZoneInfo('Asia/Kolkata'))
+        formatted = local_dt.strftime('%d %b %Y, %I:%M %p IST')
+        if now < scheduled_dt:
+            return False, scheduled_dt, f"This room is scheduled and will open at {formatted}."
+        return True, scheduled_dt, "Room is open now."
+
     @classmethod
     def format_match_dto(cls, room: GameRoom) -> dict:
         import random
+        from zoneinfo import ZoneInfo
         custom_rules = room.custom_rules or {}
         game_title = room.game.title if room.game else "Casino Room"
+        game_slug = room.game.slug if room.game else "teenpatti"
         banner_img = custom_rules.get("banner_image")
         if not banner_img or banner_img.startswith("blob:"):
             banner_img = DEFAULT_GAME_BANNERS.get(game_title) or (room.game.banner.url if room.game and room.game.banner else DEFAULT_GAME_BANNERS['Teen Patti'])
@@ -1514,13 +1556,25 @@ class AdminMatchRoomService:
         if not date_time:
             date_time = room.started_at.isoformat() if room.started_at else room.created_at.isoformat()
 
-        status_val = custom_rules.get("status") or ("Live" if room.match_status == GameRoom.MatchStatus.PLAYING else "Scheduled")
+        is_open_now, scheduled_dt, open_msg = cls.check_room_open_time(room)
+        opens_at_display = (
+            scheduled_dt.astimezone(ZoneInfo('Asia/Kolkata')).strftime('%d %b %Y, %I:%M %p IST')
+            if scheduled_dt else ''
+        )
+
+        status_val = custom_rules.get("status") or ("Live" if is_open_now else "Scheduled")
 
         return {
             "id": f"room-{room.id}",
+            "roomCode": room.room_code,
+            "name": room.name,
             "gameTitle": game_title,
+            "gameSlug": game_slug,
             "bannerImage": banner_img,
             "dateTime": date_time,
+            "opensAtDisplay": opens_at_display,
+            "isOpenNow": is_open_now,
+            "openMessage": open_msg,
             "seatingCapacity": room.max_players,
             "bots": bot_count,
             "usersPerRoom": int(custom_rules.get("users_per_room", max(1, room.max_players - bot_count))),

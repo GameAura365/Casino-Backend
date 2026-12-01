@@ -240,6 +240,14 @@ class Lucky7Service:
             payout = dist['net_user_payout']
             commission_amount = dist['commission_amount']
             wallet = dist['user_wallet']
+        elif not is_win and bet.bet_amount > Decimal('0.00'):
+            from apps.agents.commission_service import AgentCommissionService
+            AgentCommissionService.credit_admin_loss(
+                user=user,
+                loss_amount=bet.bet_amount,
+                reference_id=bet.bet_id,
+                description=f"Lucky 7 Loss ({result}, Dice {d1}+{d2}={total}) - {bet.bet_id}",
+            )
 
         bet.dice_1 = d1
         bet.dice_2 = d2
