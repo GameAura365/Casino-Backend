@@ -19,6 +19,7 @@ from rest_framework_simplejwt.views import (
 # Views for top-level direct routing (used by User, Agent, and Admin React/Vite frontends)
 from apps.accounts.views import (
     AdminLoginView,
+    AdminChangePasswordView,
     AdminUserListView,
     AdminUserCreateView,
     AdminUserToggleStatusView,
@@ -209,6 +210,7 @@ urlpatterns = [
 
     # Admin Management Endpoints
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-direct'),
+    path('api/admin/change-password/', AdminChangePasswordView.as_view(), name='admin-change-password-direct'),
     path('api/admin/users/', AdminUserListView.as_view(), name='admin-users-list-direct'),
     path('api/admin/users/create/', AdminUserCreateView.as_view(), name='admin-users-create-direct'),
     path('api/admin/users/<int:user_id>/status/', AdminUserToggleStatusView.as_view(), name='admin-users-status-direct'),

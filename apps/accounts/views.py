@@ -588,6 +588,78 @@ class UserChangePasswordView(APIView):
         )
 
 
+class AdminChangePasswordView(APIView):
+    """
+    POST /api/admin/change-password/
+    Allows an authenticated Admin to change their own password.
+    Requires old_password (or current_password) + new_password (and optional confirm_password).
+    """
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def post(self, request):
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        old_password = request.data.get('old_password') or request.data.get('current_password') or ''
+        new_password = request.data.get('new_password') or ''
+        confirm_password = request.data.get('confirm_password')
+
+        if not old_password:
+            return standard_response(
+                success=False,
+                message="Current password is required.",
+                errors={"old_password": ["Current password is required."]},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not request.user.check_password(old_password):
+            return standard_response(
+                success=False,
+                message="Current password is incorrect.",
+                errors={"old_password": ["Current password is incorrect."]},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not new_password or len(new_password) < 6:
+            return standard_response(
+                success=False,
+                message="New password must be at least 6 characters.",
+                errors={"new_password": ["New password must be at least 6 characters."]},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        if confirm_password is not None and new_password != confirm_password:
+            return standard_response(
+                success=False,
+                message="New password and confirmation password do not match.",
+                errors={"confirm_password": ["Passwords do not match."]},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            validate_password(new_password, user=request.user)
+        except DjangoValidationError as exc:
+            return standard_response(
+                success=False,
+                message=exc.messages[0] if exc.messages else "Password does not meet security requirements.",
+                errors={"new_password": list(exc.messages)},
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        user = request.user
+        user.set_password(new_password)
+        user.must_change_password = False
+        user.is_first_login = False
+        user.save(update_fields=['password', 'must_change_password', 'is_first_login', 'updated_at'])
+
+        return standard_response(
+            success=True,
+            message="Admin password updated successfully.",
+            data={"admin_id": user.id, "username": user.username},
+            status_code=status.HTTP_200_OK
+        )
+
+
 class UserForgotPasswordView(APIView):
     """
     POST /api/user/forgot-password/
