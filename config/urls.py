@@ -63,6 +63,11 @@ from apps.agents.views import (
     AdminCommissionListView,
     AgentUserChangePasswordView,
 )
+from apps.agents.support_views import (
+    UserSupportRequestListCreateView,
+    AgentSupportRequestListView,
+    AgentSupportRequestStatusUpdateView,
+)
 from apps.users.views import SeamlessAgentTokenView, UserGameActivityView
 from apps.wallets.views import (
     WalletBalanceView,
@@ -278,6 +283,8 @@ urlpatterns = [
     path('api/agent/user-coin-requests/<str:request_id>/reject/', AgentRejectUserCoinRequestView.as_view(), name='agent-user-coin-requests-reject-direct'),
     path('api/agent/seamless-token/', SeamlessAgentTokenView.as_view(), name='agent-seamless-token-direct'),
     path('api/agent/commissions/', AgentCommissionListView.as_view(), name='agent-commissions-direct'),
+    path('api/agent/support-requests/', AgentSupportRequestListView.as_view(), name='agent-support-requests-direct'),
+    path('api/agent/support-requests/<str:ticket_id>/status/', AgentSupportRequestStatusUpdateView.as_view(), name='agent-support-request-status-direct'),
     path('api/admin/commissions/', AdminCommissionListView.as_view(), name='admin-commissions-direct'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-direct'),
 
@@ -295,6 +302,7 @@ urlpatterns = [
     path('api/user/sell-coins/', UserCoinSellingRequestListCreateView.as_view(), name='user-sell-coins-direct'),
     path('api/user/wallet/balance/', WalletBalanceView.as_view(), name='user-wallet-balance-direct'),
     path('api/user/game-activity/', UserGameActivityView.as_view(), name='user-game-activity-direct'),
+    path('api/user/support-requests/', UserSupportRequestListCreateView.as_view(), name='user-support-requests-direct'),
 ]
 
 # Static & Media routing in development

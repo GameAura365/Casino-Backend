@@ -377,3 +377,66 @@ class AgentSession(models.Model):
     def __str__(self):
         status_label = "REVOKED" if self.is_revoked else "ACTIVE"
         return f"Session {self.token_identifier[:10]} - Agent '{self.agent.username}' [{status_label}]"
+
+
+class UserSupportRequest(models.Model):
+    """
+    Support request / subject submitted by an end-user to their managing Agent.
+    Displayed in the Agent Panel Support desk with user name, mobile number, and subject.
+    """
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Open'
+        IN_PROGRESS = 'in_progress', 'In Progress'
+        RESOLVED = 'resolved', 'Resolved'
+        CLOSED = 'closed', 'Closed'
+
+    ticket_id = models.CharField(
+        max_length=30,
+        unique=True,
+        editable=False,
+        db_index=True,
+        verbose_name="Ticket ID"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='user_support_requests',
+        verbose_name="User"
+    )
+    agent = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='agent_support_requests',
+        verbose_name="Managing Agent"
+    )
+    user_name = models.CharField(max_length=150, verbose_name="User Name")
+    mobile_number = models.CharField(max_length=20, verbose_name="Mobile Number")
+    subject = models.CharField(max_length=255, verbose_name="Subject")
+    description = models.TextField(blank=True, default='', verbose_name="Description")
+    preferred_time = models.CharField(max_length=100, blank=True, default='', verbose_name="Preferred Time")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+        verbose_name="Ticket Status"
+    )
+    agent_note = models.TextField(blank=True, default='', verbose_name="Agent Note")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'User Support Request'
+        verbose_name_plural = 'User Support Requests'
+        ordering = ['-created_at']
+
+    def save(self, *args, **kwargs):
+        if not self.ticket_id:
+            import uuid
+            self.ticket_id = f"SUP-{uuid.uuid4().hex[:6].upper()}"
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.ticket_id} - {self.user_name} ({self.mobile_number}): {self.subject}"
