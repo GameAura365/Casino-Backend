@@ -198,3 +198,83 @@ class SettleTableView(APIView):
         )
         return standard_response(data=data, message="Table round settled.")
 
+
+class TeenPattiRoomListView(APIView):
+    """GET /api/teenpatti/rooms/ & /api/v1/teenpatti/rooms/ - Lists active Teen Patti rooms."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from ..models import TeenPattiRoom
+        from ..constants import TeenPattiRoomStatus
+
+        if not TeenPattiRoom.objects.filter(status__in=[TeenPattiRoomStatus.OPEN, TeenPattiRoomStatus.IN_GAME]).exists():
+            TeenPattiRoom.objects.create(room_code='TP-CLASSIC-1', name='Teen Patti Classic Table')
+        rooms = TeenPattiRoom.objects.filter(status__in=[TeenPattiRoomStatus.OPEN, TeenPattiRoomStatus.IN_GAME]).order_by('id')
+        data = [
+            {
+                "id": r.id,
+                "room_code": r.room_code,
+                "name": r.name,
+                "boot_amount": float(r.boot_amount),
+                "min_bet": float(r.min_bet),
+                "max_bet": float(r.max_bet),
+                "max_players": r.max_players,
+                "status": r.status,
+                "players_count": r.players.filter(round__isnull=True).count(),
+            }
+            for r in rooms
+        ]
+        return standard_response(
+            data={"rooms": data, "count": len(data)},
+            message="Active Teen Patti rooms retrieved successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class TeenPattiLeaveRoomView(APIView):
+    """POST /api/teenpatti/leave-room/ & /api/v1/teenpatti/leave-room/ - Leaves a waiting room."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from ..models import TeenPattiPlayer
+        room_id = request.data.get('room_id')
+        qs = TeenPattiPlayer.objects.filter(user=request.user, round__isnull=True)
+        if room_id:
+            qs = qs.filter(room_id=room_id)
+        removed, _ = qs.delete()
+        return standard_response(
+            data={"room_id": room_id, "removed_seats": removed},
+            message="Left Teen Patti room successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class TeenPattiHistoryView(APIView):
+    """GET /api/teenpatti/history/ & /api/v1/teenpatti/history/ - Player's Teen Patti settlement history."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from ..models import TeenPattiSettlementLog
+        logs = (
+            TeenPattiSettlementLog.objects.filter(user=request.user)
+            .select_related('round', 'round__room')
+            .order_by('-settled_at')[:30]
+        )
+        history = [
+            {
+                "round_id": l.round_id,
+                "round_code": l.round.round_code,
+                "room_code": l.round.room.room_code,
+                "outcome": l.outcome,
+                "payout": float(l.payout),
+                "commission": float(l.commission),
+                "settled_at": l.settled_at.isoformat(),
+            }
+            for l in logs
+        ]
+        return standard_response(
+            data={"history": history, "count": len(history)},
+            message="Teen Patti history retrieved successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+

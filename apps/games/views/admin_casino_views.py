@@ -1,0 +1,614 @@
+"""
+Admin Casino Management Views across all 5 games:
+- Dragon Tiger, Andar Bahar, Lucky 7, Teen Patti, Rummy.
+Provides independent room inspection, active/completed rounds, user bets,
+winners/losers, settlement status, room result declaration, and wallet transactions.
+"""
+import logging
+from decimal import Decimal
+from django.db.models import Sum
+from rest_framework import status
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsAdminRole
+from apps.games.models import Game
+from apps.games.services.result_control_service import GameResultControlService
+from apps.games.dragon_tiger.models import DragonTigerRoom, DragonTigerRound, DragonTigerBet
+from apps.games.andhra_bhar.models import AndhraBharGameRound
+from apps.games.lucky_7.models import Lucky7Bet
+from apps.games.teenpatti.models import TeenPattiRoom, TeenPattiRound, TeenPattiPlayer, TeenPattiSettlementLog
+from apps.games.rummy.models import RummyRoom, RummyGameSession, RummyPlayerGame
+from apps.wallets.models import WalletTransaction
+from core.utils import standard_response
+
+logger = logging.getLogger('apps.games')
+
+
+def _normalize_game_type(raw: str) -> str:
+    val = (raw or '').strip().upper().replace('-', '_').replace(' ', '_')
+    aliases = {
+        'DT': 'DRAGON_TIGER',
+        'DRAGONTIGER': 'DRAGON_TIGER',
+        'DRAGON_TIGER': 'DRAGON_TIGER',
+        'AB': 'ANDHRA_BHAR',
+        'ANDAR_BAHAR': 'ANDHRA_BHAR',
+        'ANDHAR_BAHAR': 'ANDHRA_BHAR',
+        'ANDHRA_BHAR': 'ANDHRA_BHAR',
+        'LUCKY7': 'LUCKY_7',
+        'LUCKY_7': 'LUCKY_7',
+        'LUCKY_SEVEN': 'LUCKY_7',
+        'TP': 'TEENPATTI',
+        'TEEN_PATTI': 'TEENPATTI',
+        'TEENPATTI': 'TEENPATTI',
+        'RUMMY': 'RUMMY',
+    }
+    return aliases.get(val, val)
+
+
+class AdminCasinoRoomListView(APIView):
+    """GET /api/admin/casino/rooms/ - List every individual room across all 5 games."""
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        game_filter = _normalize_game_type(request.query_params.get('game_type', ''))
+        rooms = []
+
+        if not game_filter or game_filter == 'DRAGON_TIGER':
+            for r in DragonTigerRoom.objects.all().order_by('id'):
+                total_bet = DragonTigerBet.objects.filter(round__room=r).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+                players_count = DragonTigerBet.objects.filter(round__room=r).values('user_id').distinct().count()
+                rooms.append({
+                    'game_type': 'DRAGON_TIGER',
+                    'room_id': str(r.id),
+                    'room_name': r.room_name,
+                    'min_bet': float(r.min_bet),
+                    'max_bet': float(r.max_bet),
+                    'status': r.status,
+                    'active_players_count': players_count,
+                    'total_bet_amount': float(total_bet),
+                })
+
+        if not game_filter or game_filter == 'ANDHRA_BHAR':
+            ab_game = Game.objects.filter(slug__in=['andhra_bhar', 'andhar-bahar', 'andar-bahar', 'andhra-bhar']).first()
+            total_bet = AndhraBharGameRound.objects.aggregate(s=Sum('bet_amount'))['s'] or Decimal('0')
+            players_count = AndhraBharGameRound.objects.values('user_id').distinct().count()
+            rooms.append({
+                'game_type': 'ANDHRA_BHAR',
+                'room_id': str(ab_game.id if ab_game else 1),
+                'room_name': ab_game.title if ab_game else 'Andar Bahar Table',
+                'min_bet': float(ab_game.min_entry_coins if ab_game else 10),
+                'max_bet': float(ab_game.max_entry_coins if ab_game else 50000),
+                'status': 'ACTIVE' if (not ab_game or ab_game.is_active) else 'INACTIVE',
+                'active_players_count': players_count,
+                'total_bet_amount': float(total_bet),
+            })
+
+        if not game_filter or game_filter == 'LUCKY_7':
+            l7_game = Game.objects.filter(slug__in=['lucky-7', 'lucky_7', 'lucky7']).first()
+            total_bet = Lucky7Bet.objects.aggregate(s=Sum('bet_amount'))['s'] or Decimal('0')
+            players_count = Lucky7Bet.objects.values('user_id').distinct().count()
+            rooms.append({
+                'game_type': 'LUCKY_7',
+                'room_id': str(l7_game.id if l7_game else 1),
+                'room_name': l7_game.title if l7_game else 'Lucky 7 Dice Table',
+                'min_bet': float(l7_game.min_entry_coins if l7_game else 10),
+                'max_bet': float(l7_game.max_entry_coins if l7_game else 50000),
+                'status': 'ACTIVE' if (not l7_game or l7_game.is_active) else 'INACTIVE',
+                'active_players_count': players_count,
+                'total_bet_amount': float(total_bet),
+            })
+
+        if not game_filter or game_filter == 'TEENPATTI':
+            for r in TeenPattiRoom.objects.all().order_by('id'):
+                total_bet = TeenPattiRound.objects.filter(room=r).aggregate(s=Sum('pot_amount'))['s'] or Decimal('0')
+                players_count = TeenPattiPlayer.objects.filter(room=r).values('user_id').distinct().count()
+                rooms.append({
+                    'game_type': 'TEENPATTI',
+                    'room_id': str(r.id),
+                    'room_name': f"{r.name} ({r.room_code})",
+                    'min_bet': float(r.min_bet),
+                    'max_bet': float(r.max_bet),
+                    'status': r.status,
+                    'active_players_count': players_count,
+                    'total_bet_amount': float(total_bet),
+                })
+
+        if not game_filter or game_filter == 'RUMMY':
+            for r in RummyRoom.objects.all().order_by('created_at'):
+                total_bet = RummyGameSession.objects.filter(room=r).aggregate(s=Sum('pot_amount'))['s'] or Decimal('0')
+                players_count = RummyPlayerGame.objects.filter(game__room=r).values('user_id').distinct().count()
+                rooms.append({
+                    'game_type': 'RUMMY',
+                    'room_id': str(r.id),
+                    'room_name': r.room_name,
+                    'min_bet': float(r.min_bet),
+                    'max_bet': float(r.max_bet),
+                    'status': r.status,
+                    'active_players_count': players_count,
+                    'total_bet_amount': float(total_bet),
+                })
+
+        return standard_response(
+            data={'rooms': rooms, 'count': len(rooms)},
+            message='Admin casino rooms retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminCasinoRoomDetailView(APIView):
+    """
+    GET /api/admin/casino/rooms/<game_type>/<room_id>/
+    Detailed room monitor: participating users, individual bets, total bet, rounds, winners/losers, settlement status.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, game_type: str, room_id: str):
+        gt = _normalize_game_type(game_type)
+        participants = []
+        rounds_data = []
+        total_bet = Decimal('0.00')
+        room_info = {'game_type': gt, 'room_id': room_id}
+
+        if gt == 'DRAGON_TIGER':
+            room = DragonTigerRoom.objects.filter(id=room_id).first()
+            if not room:
+                return standard_response(success=False, message='Dragon Tiger room not found.', status_code=status.HTTP_404_NOT_FOUND)
+            room_info.update({'room_name': room.room_name, 'min_bet': float(room.min_bet), 'max_bet': float(room.max_bet), 'status': room.status})
+            bets = DragonTigerBet.objects.filter(round__room=room).select_related('user', 'round').order_by('-created_at')[:50]
+            total_bet = DragonTigerBet.objects.filter(round__room=room).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+            participants = [
+                {
+                    'user_id': b.user_id,
+                    'username': b.user.username,
+                    'round_id': b.round_id,
+                    'selection': b.selection,
+                    'bet_amount': float(b.amount),
+                    'payout': float(b.payout),
+                    'win_status': b.win_status,
+                }
+                for b in bets
+            ]
+            rounds = DragonTigerRound.objects.filter(room=room).order_by('-created_at')[:20]
+            rounds_data = [
+                {
+                    'round_id': rd.id,
+                    'round_number': rd.round_number,
+                    'status': rd.status,
+                    'result': rd.result,
+                    'settlement_status': 'SETTLED' if rd.status == 'COMPLETED' else 'PENDING',
+                }
+                for rd in rounds
+            ]
+
+        elif gt == 'ANDHRA_BHAR':
+            rounds = AndhraBharGameRound.objects.select_related('user').order_by('-created_at')[:30]
+            total_bet = AndhraBharGameRound.objects.aggregate(s=Sum('bet_amount'))['s'] or Decimal('0')
+            participants = [
+                {
+                    'user_id': r.user_id,
+                    'username': r.user.username,
+                    'round_id': r.game_id,
+                    'selection': r.selected_side,
+                    'bet_amount': float(r.bet_amount),
+                    'payout': float(r.payout_amount),
+                    'win_status': r.result,
+                }
+                for r in rounds
+            ]
+            rounds_data = [
+                {
+                    'round_id': r.game_id,
+                    'status': r.game_status,
+                    'result': r.result,
+                    'winner': r.user.username if r.result == 'WIN' else ('BOT' if r.result == 'LOSS' else None),
+                    'settlement_status': 'SETTLED' if r.game_status == 'COMPLETED' else 'PENDING',
+                }
+                for r in rounds
+            ]
+
+        elif gt == 'LUCKY_7':
+            bets = Lucky7Bet.objects.select_related('user').order_by('-created_at')[:30]
+            total_bet = Lucky7Bet.objects.aggregate(s=Sum('bet_amount'))['s'] or Decimal('0')
+            participants = [
+                {
+                    'user_id': b.user_id,
+                    'username': b.user.username,
+                    'round_id': b.bet_id,
+                    'selection': b.bet_type,
+                    'bet_amount': float(b.bet_amount),
+                    'payout': float(b.payout),
+                    'win_status': b.win_status,
+                }
+                for b in bets
+            ]
+            rounds_data = [
+                {
+                    'round_id': b.bet_id,
+                    'status': 'COMPLETED' if b.win_status in ('WIN', 'LOSS') else 'PENDING',
+                    'result': b.result,
+                    'dice_total': b.total,
+                    'settlement_status': 'SETTLED' if b.win_status in ('WIN', 'LOSS') else 'PENDING',
+                }
+                for b in bets
+            ]
+
+        elif gt == 'TEENPATTI':
+            room = TeenPattiRoom.objects.filter(id=room_id).first()
+            if not room:
+                return standard_response(success=False, message='Teen Patti room not found.', status_code=status.HTTP_404_NOT_FOUND)
+            room_info.update({'room_name': room.name, 'room_code': room.room_code, 'min_bet': float(room.min_bet), 'max_bet': float(room.max_bet), 'status': room.status})
+            total_bet = TeenPattiRound.objects.filter(room=room).aggregate(s=Sum('pot_amount'))['s'] or Decimal('0')
+            players = TeenPattiPlayer.objects.filter(room=room).select_related('user', 'round').order_by('-created_at')[:50]
+            participants = [
+                {
+                    'user_id': p.user_id,
+                    'username': p.user.username,
+                    'round_id': p.round_id,
+                    'seat_number': p.seat_number,
+                    'bet_amount': float(p.total_invested),
+                    'status': p.status,
+                }
+                for p in players
+            ]
+            rounds = TeenPattiRound.objects.filter(room=room).select_related('winner_user').order_by('-created_at')[:20]
+            rounds_data = [
+                {
+                    'round_id': rd.id,
+                    'round_code': rd.round_code,
+                    'status': rd.status,
+                    'pot_amount': float(rd.pot_amount),
+                    'winner': rd.winner_user.username if rd.winner_user else None,
+                    'winning_hand': rd.winning_hand_name,
+                    'settlement_status': 'SETTLED' if rd.status == 'COMPLETED' else 'PENDING',
+                }
+                for rd in rounds
+            ]
+
+        elif gt == 'RUMMY':
+            room = RummyRoom.objects.filter(id=room_id).first()
+            if not room:
+                return standard_response(success=False, message='Rummy room not found.', status_code=status.HTTP_404_NOT_FOUND)
+            room_info.update({'room_name': room.room_name, 'min_bet': float(room.min_bet), 'max_bet': float(room.max_bet), 'status': room.status})
+            total_bet = RummyGameSession.objects.filter(room=room).aggregate(s=Sum('pot_amount'))['s'] or Decimal('0')
+            players = RummyPlayerGame.objects.filter(game__room=room).select_related('user', 'game').order_by('-joined_at')[:50]
+            participants = [
+                {
+                    'user_id': p.user_id,
+                    'username': p.user.username,
+                    'round_id': str(p.game_id),
+                    'bet_amount': float(p.bet_amount),
+                    'score': p.score,
+                    'is_winner': p.is_winner,
+                    'status': p.status,
+                }
+                for p in players
+            ]
+            sessions = RummyGameSession.objects.filter(room=room).select_related('winner').order_by('-created_at')[:20]
+            rounds_data = [
+                {
+                    'round_id': str(s.id),
+                    'status': s.status,
+                    'pot_amount': float(s.pot_amount),
+                    'winner': s.winner.username if s.winner else None,
+                    'settlement_status': 'SETTLED' if s.is_settled else 'PENDING',
+                }
+                for s in sessions
+            ]
+        else:
+            return standard_response(success=False, message=f"Unsupported game_type '{game_type}'.", status_code=status.HTTP_400_BAD_REQUEST)
+
+        return standard_response(
+            data={
+                'room': room_info,
+                'total_bet_amount': float(total_bet),
+                'participants': participants,
+                'rounds': rounds_data,
+            },
+            message='Admin room details retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminCasinoRoundListView(APIView):
+    """GET /api/admin/casino/rounds/ - Active & completed rounds across all 5 games."""
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        gt_filter = _normalize_game_type(request.query_params.get('game_type', ''))
+        status_filter = (request.query_params.get('status') or '').strip().lower()
+        rounds = []
+
+        if not gt_filter or gt_filter == 'DRAGON_TIGER':
+            qs = DragonTigerRound.objects.select_related('room').order_by('-created_at')[:30]
+            for rd in qs:
+                is_done = rd.status == 'COMPLETED'
+                if status_filter == 'active' and is_done:
+                    continue
+                if status_filter == 'completed' and not is_done:
+                    continue
+                total_bet = DragonTigerBet.objects.filter(round=rd).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+                rounds.append({
+                    'game_type': 'DRAGON_TIGER',
+                    'room_id': str(rd.room_id),
+                    'round_id': str(rd.id),
+                    'status': rd.status,
+                    'result': rd.result,
+                    'total_bet': float(total_bet),
+                    'settlement_status': 'SETTLED' if is_done else 'PENDING',
+                })
+
+        if not gt_filter or gt_filter == 'ANDHRA_BHAR':
+            for rd in AndhraBharGameRound.objects.select_related('user').order_by('-created_at')[:30]:
+                is_done = rd.game_status == 'COMPLETED'
+                if status_filter == 'active' and is_done:
+                    continue
+                if status_filter == 'completed' and not is_done:
+                    continue
+                rounds.append({
+                    'game_type': 'ANDHRA_BHAR',
+                    'room_id': '1',
+                    'round_id': rd.game_id,
+                    'status': rd.game_status,
+                    'result': rd.result,
+                    'total_bet': float(rd.bet_amount),
+                    'settlement_status': 'SETTLED' if is_done else 'PENDING',
+                })
+
+        if not gt_filter or gt_filter == 'LUCKY_7':
+            for b in Lucky7Bet.objects.select_related('user').order_by('-created_at')[:30]:
+                is_done = b.win_status in ('WIN', 'LOSS')
+                if status_filter == 'active' and is_done:
+                    continue
+                if status_filter == 'completed' and not is_done:
+                    continue
+                rounds.append({
+                    'game_type': 'LUCKY_7',
+                    'room_id': '1',
+                    'round_id': b.bet_id,
+                    'status': 'COMPLETED' if is_done else 'ACTIVE',
+                    'result': b.result or b.win_status,
+                    'total_bet': float(b.bet_amount),
+                    'settlement_status': 'SETTLED' if is_done else 'PENDING',
+                })
+
+        if not gt_filter or gt_filter == 'TEENPATTI':
+            for rd in TeenPattiRound.objects.select_related('room', 'winner_user').order_by('-created_at')[:30]:
+                is_done = rd.status == 'COMPLETED'
+                if status_filter == 'active' and is_done:
+                    continue
+                if status_filter == 'completed' and not is_done:
+                    continue
+                rounds.append({
+                    'game_type': 'TEENPATTI',
+                    'room_id': str(rd.room_id),
+                    'round_id': str(rd.id),
+                    'status': rd.status,
+                    'result': rd.winner_user.username if rd.winner_user else None,
+                    'total_bet': float(rd.pot_amount),
+                    'settlement_status': 'SETTLED' if is_done else 'PENDING',
+                })
+
+        if not gt_filter or gt_filter == 'RUMMY':
+            for s in RummyGameSession.objects.select_related('room', 'winner').order_by('-created_at')[:30]:
+                is_done = s.status == 'FINISHED'
+                if status_filter == 'active' and is_done:
+                    continue
+                if status_filter == 'completed' and not is_done:
+                    continue
+                rounds.append({
+                    'game_type': 'RUMMY',
+                    'room_id': str(s.room_id),
+                    'round_id': str(s.id),
+                    'status': s.status,
+                    'result': s.winner.username if s.winner else None,
+                    'total_bet': float(s.pot_amount),
+                    'settlement_status': 'SETTLED' if s.is_settled else 'PENDING',
+                })
+
+        return standard_response(
+            data={'rounds': rounds, 'count': len(rounds)},
+            message='Admin casino rounds retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminCasinoRoomDeclareView(APIView):
+    """POST /api/admin/casino/rooms/<game_type>/<room_id>/declare/ - Admin declares result for a room/round."""
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, game_type: str, room_id: str):
+        gt = _normalize_game_type(game_type)
+        round_id = str(request.data.get('round_id') or '').strip()
+        winning_side = str(request.data.get('winning_side') or request.data.get('result') or '').strip()
+
+        if not round_id or not winning_side:
+            return standard_response(
+                success=False,
+                message='round_id and winning_side are required.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            override = GameResultControlService.admin_declare_result(
+                admin_user=request.user,
+                game_type=gt,
+                round_id=round_id,
+                winning_side=winning_side,
+            )
+            logger.info(
+                "[ADMIN RESULT DECLARATION] admin=%s game=%s room=%s round=%s result=%s",
+                request.user.username, gt, room_id, round_id, override.admin_result,
+            )
+            return standard_response(
+                data={
+                    'game_type': override.game_type,
+                    'room_id': room_id,
+                    'round_id': override.round_id,
+                    'admin_result': override.admin_result,
+                    'status': override.status,
+                },
+                message=f"Result '{override.admin_result}' declared for {override.game_type} room {room_id} (#{override.round_id}).",
+                status_code=status.HTTP_200_OK,
+            )
+        except ValueError as exc:
+            return standard_response(
+                success=False,
+                message=str(exc),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class AdminCasinoTransactionListView(APIView):
+    """GET /api/admin/casino/transactions/ - Admin view of wallet transactions & game history."""
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        user_id = request.query_params.get('user_id')
+        category = request.query_params.get('category')
+        qs = WalletTransaction.objects.select_related('user').order_by('-created_at')
+        if user_id:
+            qs = qs.filter(user_id=user_id)
+        if category:
+            qs = qs.filter(category=category.upper())
+
+        txs = [
+            {
+                'id': str(t.id),
+                'user_id': t.user_id,
+                'username': t.user.username,
+                'transaction_type': t.transaction_type,
+                'category': t.category,
+                'amount': float(t.amount),
+                'balance_before': float(t.available_balance_before),
+                'balance_after': float(t.available_balance_after),
+                'reference_id': t.reference_id,
+                'description': t.description,
+                'created_at': t.created_at.isoformat(),
+            }
+            for t in qs[:50]
+        ]
+        return standard_response(
+            data={'transactions': txs, 'count': len(txs)},
+            message='Admin wallet transactions retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class AdminCasinoAnalyticsView(APIView):
+    """
+    GET /api/admin/casino/analytics/?period=today|7d|30d
+    Aggregates real per-game analytics (revenueCoins, betsCount, playerPayoutCoins, winRate, chartData)
+    across Teen Patti, Andar Bahar, Lucky 7, Dragon Tiger, and Rummy.
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        period = (request.query_params.get('period') or 'today').strip().lower()
+        now = timezone.now()
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if period == '30d':
+            days = 30
+            since = today_start - timedelta(days=29)
+        elif period == '7d':
+            days = 7
+            since = today_start - timedelta(days=6)
+        else:
+            period = 'today'
+            days = 7
+            since = today_start
+
+        chart_since = today_start - timedelta(days=min(days, 7) - 1)
+        day_labels = [
+            (chart_since + timedelta(days=i)).date()
+            for i in range(min(days, 7))
+        ]
+
+        def build_game_entry(name: str, rows: list):
+            # rows: list of (created_at, bet_amt, payout_amt, is_win)
+            period_rows = [r for r in rows if r[0] >= since]
+            total_bet = sum((r[1] for r in period_rows), Decimal('0.00'))
+            total_payout = sum((r[2] for r in period_rows), Decimal('0.00'))
+            bets_count = len(period_rows)
+            wins_count = sum(1 for r in period_rows if r[3])
+            win_rate = f"{(wins_count / bets_count * 100):.1f}%" if bets_count > 0 else "0.0%"
+
+            day_map = {d: Decimal('0.00') for d in day_labels}
+            for dt, bet_amt, _, _ in rows:
+                d = dt.date()
+                if d in day_map:
+                    day_map[d] += bet_amt
+
+            chart_data = [
+                {'label': d.strftime('%d %b'), 'coins': float(day_map[d])}
+                for d in day_labels
+            ]
+            return {
+                'name': name,
+                'revenueCoins': float(total_bet),
+                'betsCount': bets_count,
+                'playerPayoutCoins': float(total_payout),
+                'winRate': win_rate,
+                'chartData': chart_data,
+            }
+
+        # 1. Dragon Tiger
+        dt_rows = [
+            (b.created_at, b.amount or Decimal('0.00'), b.payout or Decimal('0.00'), b.win_status == 'win')
+            for b in DragonTigerBet.objects.filter(created_at__gte=min(since, chart_since))
+        ]
+
+        # 2. Andar Bahar
+        ab_rows = [
+            (r.created_at, r.bet_amount or Decimal('0.00'), r.payout_amount or Decimal('0.00'), r.result == 'WIN')
+            for r in AndhraBharGameRound.objects.filter(created_at__gte=min(since, chart_since))
+        ]
+
+        # 3. Lucky 7
+        l7_rows = [
+            (b.created_at, b.bet_amount or Decimal('0.00'), b.payout or Decimal('0.00'), b.win_status == 'WIN')
+            for b in Lucky7Bet.objects.filter(created_at__gte=min(since, chart_since))
+        ]
+
+        # 4. Teen Patti
+        tp_rows = []
+        for rd in TeenPattiRound.objects.filter(created_at__gte=min(since, chart_since)):
+            payout = Decimal('0.00')
+            if rd.status == 'COMPLETED' and hasattr(rd, 'result'):
+                try:
+                    payout = rd.result.net_payout or Decimal('0.00')
+                except Exception:
+                    payout = Decimal('0.00')
+            tp_rows.append((rd.created_at, rd.pot_amount or Decimal('0.00'), payout, rd.winner_user_id is not None))
+
+        # 5. Rummy (sessions + table wallet transactions)
+        rummy_rows = [
+            (s.created_at, s.pot_amount or Decimal('0.00'), s.winning_amount or Decimal('0.00'), s.winner_id is not None)
+            for s in RummyGameSession.objects.filter(created_at__gte=min(since, chart_since))
+        ]
+        # Also include Rummy Table buy-ins & wins from WalletTransaction
+        for tx in WalletTransaction.objects.filter(
+            created_at__gte=min(since, chart_since),
+            reference_id__startswith='RUMMY-',
+        ):
+            if tx.category == WalletTransaction.Category.GAME_BET:
+                rummy_rows.append((tx.created_at, tx.amount or Decimal('0.00'), Decimal('0.00'), False))
+            elif tx.category == WalletTransaction.Category.GAME_WIN:
+                rummy_rows.append((tx.created_at, Decimal('0.00'), tx.amount or Decimal('0.00'), True))
+
+        games_payload = {
+            'Teen Patti': build_game_entry('Teen Patti', tp_rows),
+            'Andar Bahar': build_game_entry('Andar Bahar', ab_rows),
+            'Lucky 7': build_game_entry('Lucky 7', l7_rows),
+            'Dragon Tiger': build_game_entry('Dragon Tiger', dt_rows),
+            'Rummy': build_game_entry('Rummy', rummy_rows),
+        }
+
+        return standard_response(
+            data={'period': period, 'games': games_payload},
+            message='Admin game-by-game analytics retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+

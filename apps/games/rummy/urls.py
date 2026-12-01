@@ -11,6 +11,7 @@ from .views import (
     RummyGameResultView,
     RummyGameStatusView,
     RummyJoinRoomView,
+    RummyLeaveRoomView,
     RummyRoomListView,
     RummyStartGameView,
     RummyWalletBalanceView,
@@ -25,6 +26,7 @@ app_name = 'rummy'
 urlpatterns = [
     path('rooms/', RummyRoomListView.as_view(), name='rooms-list'),
     path('rooms/join/', RummyJoinRoomView.as_view(), name='rooms-join'),
+    path('rooms/leave/', RummyLeaveRoomView.as_view(), name='rooms-leave'),
     path('game/start/', RummyStartGameView.as_view(), name='game-start'),
     path('game/draw-card/', RummyDrawCardView.as_view(), name='game-draw-card'),
     path('game/discard-card/', RummyDiscardCardView.as_view(), name='game-discard-card'),

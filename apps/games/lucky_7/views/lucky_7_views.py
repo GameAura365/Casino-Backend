@@ -71,3 +71,29 @@ class Lucky7HistoryView(APIView):
             status_code=status.HTTP_200_OK,
         )
 
+
+class Lucky7RoomListView(APIView):
+    """GET /api/lucky7/rooms/ & /api/v1/lucky-7/rooms/ - Returns Lucky 7 table configuration."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.games.models import Game
+        from ..models import Lucky7Bet
+
+        game = Game.objects.filter(slug__in=['lucky-7', 'lucky_7', 'lucky7']).first()
+        pending_count = Lucky7Bet.objects.filter(win_status='PENDING').count()
+        room = {
+            "id": game.id if game else 1,
+            "name": game.title if game else "Lucky 7 Dice Table",
+            "min_bet": float(game.min_entry_coins) if game else 10.0,
+            "max_bet": float(game.max_entry_coins) if game else 50000.0,
+            "is_active": game.is_active if game else True,
+            "pending_bets": pending_count,
+            "multipliers": {"BELOW_7": 2, "ABOVE_7": 2, "EXACT_7": 5},
+        }
+        return standard_response(
+            data={"rooms": [room], "count": 1},
+            message="Active Lucky 7 rooms retrieved successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+

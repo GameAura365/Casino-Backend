@@ -1,6 +1,7 @@
 """
 Dragon Tiger Settlement Service.
-Handles outcome evaluation, demo sequence cycling (WIN -> LOSE -> LOSE),
+Handles outcome evaluation via the shared 10-round Bot/User pattern
+(1 BOT, 2 USER, 3 USER, 4 BOT, 5 BOT, 6 BOT, 7 USER, 8 USER, 9 BOT, 10 BOT),
 card dealing, payout calculations (1:1 Dragon/Tiger, 8:1 Tie), atomic wallet credit,
 and automatic next round provisioning.
 """
@@ -11,7 +12,7 @@ from core.exceptions import ValidationException, EntityNotFoundException, Permis
 from apps.wallet.services.wallet_service import WalletService
 from apps.wallets.models import WalletTransaction
 from apps.agents.commission_service import AgentCommissionService
-from apps.games.models import AdminRoundOverride
+from apps.games.services.result_control_service import GameResultControlService
 from apps.games.dragon_tiger.repositories import (
     DragonTigerRoomRepository,
     DragonTigerRoundRepository,
@@ -21,7 +22,6 @@ from apps.games.dragon_tiger.constants import (
     DragonTigerSelection,
     DragonTigerRoundStatus,
     DragonTigerWinStatus,
-    RESULT_SEQUENCE,
     PAYOUT_MULTIPLIERS,
 )
 from .card_engine import CardEngine
@@ -102,35 +102,33 @@ class DragonTigerSettlementService:
         # Determine primary user's selection. Never fall back to another player's bet:
         # a caller may only settle a round in which they actually participate.
         user_bet = next((b for b in bets if user and b.user_id == user.id), None)
+        user_selection = user_bet.selection if user_bet else DragonTigerSelection.DRAGON
 
-        # The room owns the demo WIN/LOSE/LOSE sequence. The global Bot/User result
-        # control cycle is not used here; only a legitimate admin side override wins.
-        sequence_outcome = RESULT_SEQUENCE[room.sequence_index % len(RESULT_SEQUENCE)]
-        override = (
-            AdminRoundOverride.objects.select_for_update()
-            .filter(game_type='DRAGON_TIGER', round_id=str(round_obj.id))
-            .first()
-        )
-        admin_side = (override.admin_result or '').strip().upper() if override else ''
-        if admin_side in (
+        all_sides = [
             DragonTigerSelection.DRAGON,
             DragonTigerSelection.TIGER,
             DragonTigerSelection.TIE,
-        ):
-            winning_selection = admin_side
-            outcome_source = 'ADMIN'
-            override.resolved_result = admin_side
-            override.outcome_source = 'ADMIN'
-            override.status = AdminRoundOverride.Status.SETTLED
-            override.save(update_fields=['resolved_result', 'outcome_source', 'status', 'updated_at'])
-        else:
-            winning_selection = cls._determine_winning_side(sequence_outcome, user_bet)
-            outcome_source = 'DEMO'
-            if override:
-                override.resolved_result = winning_selection
-                override.outcome_source = 'DEMO'
-                override.status = AdminRoundOverride.Status.SETTLED
-                override.save(update_fields=['resolved_result', 'outcome_source', 'status', 'updated_at'])
+        ]
+        losing_sides = [side for side in all_sides if side != user_selection]
+
+        # Unified 10-round Bot/User cycle shared with the other games:
+        # 1 BOT, 2 USER, 3 USER, 4 BOT, 5 BOT, 6 BOT, 7 USER, 8 USER, 9 BOT, 10 BOT.
+        # A legitimate Admin live-round declaration still takes precedence.
+        winning_selection, winner_role = GameResultControlService.resolve_round_outcome(
+            game_type='DRAGON_TIGER',
+            round_id=str(round_obj.id),
+            user_selection=user_selection,
+            all_sides=all_sides,
+            losing_sides=losing_sides,
+        )
+        outcome_source = (
+            'ADMIN' if winner_role == 'ADMIN' else f'PATTERN_{winner_role}'
+        )
+        user_won = (
+            winner_role == 'USER'
+            or (winner_role == 'ADMIN' and winning_selection == user_selection)
+        )
+        sequence_outcome = 'WIN' if user_won else 'LOSE'
 
         # Generate realistic cards reflecting this outcome
         dragon_card, tiger_card = CardEngine.deal_cards_for_result(winning_selection)
@@ -183,8 +181,8 @@ class DragonTigerSettlementService:
             sequence_outcome=sequence_outcome
         )
 
-        # Advance room demo sequence cursor
-        DragonTigerRoomRepository.advance_sequence_index(room, len(RESULT_SEQUENCE))
+        # The 10-round Bot/User cycle is stored globally per game in
+        # GamePatternCounter, so the room-level demo cursor is no longer advanced.
 
         # Auto-provision next active round so continuous flow is ready
         next_round = DragonTigerRoundRepository.get_or_create_active_round(room)
@@ -204,6 +202,7 @@ class DragonTigerSettlementService:
             "tiger_card": tiger_card,
             "sequence_outcome": sequence_outcome,
             "outcome_source": outcome_source,
+            "winner_role": winner_role,
             "user_bets": user_bets_summary,
             "total_payout": float(total_payout_for_requesting_user),
             "wallet_balance": wallet_balance,
@@ -246,22 +245,4 @@ class DragonTigerSettlementService:
             "status": next_round.status,
             "remaining_time": next_round.remaining_time,
         }
-
-    @classmethod
-    def _determine_winning_side(cls, target_outcome: str, user_bet: Optional[Any]) -> str:
-        """Calculates winning selection to enforce WIN or LOSE for primary bet."""
-        if not user_bet:
-            return DragonTigerSelection.DRAGON if target_outcome == "WIN" else DragonTigerSelection.TIGER
-
-        user_sel = user_bet.selection
-        if target_outcome == "WIN":
-            return user_sel
-        else:
-            # LOSE: pick a different side than user's selection
-            if user_sel == DragonTigerSelection.DRAGON:
-                return DragonTigerSelection.TIGER
-            elif user_sel == DragonTigerSelection.TIGER:
-                return DragonTigerSelection.DRAGON
-            else:
-                return DragonTigerSelection.DRAGON
 

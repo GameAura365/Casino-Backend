@@ -14,6 +14,9 @@ from .teenpatti_views import (
     GameStateView,
     GameResultView,
     SettleTableView,
+    TeenPattiRoomListView,
+    TeenPattiLeaveRoomView,
+    TeenPattiHistoryView,
 )
 
 __all__ = [
@@ -29,5 +32,8 @@ __all__ = [
     'GameStateView',
     'GameResultView',
     'SettleTableView',
+    'TeenPattiRoomListView',
+    'TeenPattiLeaveRoomView',
+    'TeenPattiHistoryView',
 ]
 

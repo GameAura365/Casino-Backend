@@ -108,3 +108,31 @@ class GameHistoryView(APIView):
             status_code=status.HTTP_200_OK
         )
 
+
+class AndhraBharRoomListView(APIView):
+    """
+    GET /api/v1/andhra-bhar/rooms/ & GET /api/game/rooms/
+    Returns active Andar Bahar table configuration and active round count.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.games.models import Game
+        from ..models import AndhraBharGameRound
+
+        game = Game.objects.filter(slug__in=['andhra_bhar', 'andhar-bahar', 'andar-bahar', 'andhra-bhar']).first()
+        active_rounds = AndhraBharGameRound.objects.filter(game_status='ACTIVE').count()
+        room = {
+            "id": game.id if game else 1,
+            "name": game.title if game else "Andar Bahar Classic Table",
+            "min_bet": float(game.min_entry_coins) if game else 10.0,
+            "max_bet": float(game.max_entry_coins) if game else 50000.0,
+            "is_active": game.is_active if game else True,
+            "active_rounds": active_rounds,
+        }
+        return standard_response(
+            data={"rooms": [room], "count": 1},
+            message="Active Andar Bahar rooms retrieved successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+

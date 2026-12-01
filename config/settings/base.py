@@ -303,3 +303,43 @@ else:
         },
     }
 
+# Console logging for the shared game-result controller so the 10-round
+# Bot/User cycle is visible in the server console and log files.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'game_pattern': {
+            'format': '[%(asctime)s] %(levelname)s %(name)s: %(message)s',
+        },
+    },
+    'handlers': {
+        'game_pattern_console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'game_pattern',
+        },
+    },
+    'loggers': {
+        'core.request': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('API_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
+        'apps.games': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('GAME_PATTERN_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
+        'apps.wallets': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('WALLET_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
+        'apps.games.services.result_control_service': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('GAME_PATTERN_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
+    },
+}
+

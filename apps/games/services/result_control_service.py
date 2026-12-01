@@ -18,6 +18,7 @@ Unified Game Result Control Service:
    Admin can declare the winning side via /api/admin/live-rounds/declare/.
    If Admin declared a result, that result is used; otherwise the 10-round pattern applies.
 """
+import logging
 import random
 from datetime import timedelta
 from decimal import Decimal
@@ -25,6 +26,8 @@ from typing import List, Optional, Tuple
 from django.db import transaction
 from django.utils import timezone
 from apps.games.models import AdminRoundOverride, GamePatternCounter
+
+logger = logging.getLogger(__name__)
 
 # 1:BOT, 2:USER, 3:USER, 4:BOT, 5:BOT, 6:BOT, 7:USER, 8:USER, 9:BOT, 10:BOT
 ROUND_WIN_PATTERN: Tuple[str, ...] = (
@@ -134,6 +137,11 @@ class GameResultControlService:
         outcome = ROUND_WIN_PATTERN[idx]
         counter.round_counter += 1
         counter.save(update_fields=['round_counter', 'updated_at'])
+        cycle_round = idx + 1
+        logger.info(
+            "[GAME-PATTERN] game=%s round=%d/10 winner=%s (total_rounds=%d)",
+            gt, cycle_round, outcome, counter.round_counter,
+        )
         return outcome, counter.round_counter
 
     @classmethod

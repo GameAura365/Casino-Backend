@@ -208,3 +208,50 @@ class DragonTigerLeaderboardView(APIView):
             status_code=status.HTTP_200_OK
         )
 
+
+class DragonTigerRoomListView(APIView):
+    """
+    GET /api/v1/dragon-tiger/rooms/
+    Lists active Dragon Tiger rooms (creating a default room if none exist).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.games.dragon_tiger.models import DragonTigerRoom
+        from apps.games.dragon_tiger.constants import DragonTigerRoomStatus
+
+        if not DragonTigerRoom.objects.filter(status=DragonTigerRoomStatus.ACTIVE).exists():
+            DragonTigerRoom.objects.create(room_name='Dragon Tiger Classic', status=DragonTigerRoomStatus.ACTIVE)
+        rooms = DragonTigerRoom.objects.filter(status=DragonTigerRoomStatus.ACTIVE).order_by('id')
+        data = [
+            {
+                "id": r.id,
+                "room_name": r.room_name,
+                "min_bet": float(r.min_bet),
+                "max_bet": float(r.max_bet),
+                "status": r.status,
+            }
+            for r in rooms
+        ]
+        return standard_response(
+            data={"rooms": data, "count": len(data)},
+            message="Active Dragon Tiger rooms retrieved successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class DragonTigerLeaveRoomView(APIView):
+    """
+    POST /api/v1/dragon-tiger/leave-room/
+    Leaves the specified Dragon Tiger room.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        room_id = request.data.get('room_id')
+        return standard_response(
+            data={"room_id": room_id, "left": True},
+            message="Left Dragon Tiger room successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+

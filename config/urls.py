@@ -97,6 +97,14 @@ from apps.games.views.live_round_views import (
     AdminLiveRoundListView,
     AdminLiveRoundDeclareView,
 )
+from apps.games.views.admin_casino_views import (
+    AdminCasinoRoomListView,
+    AdminCasinoRoomDetailView,
+    AdminCasinoRoundListView,
+    AdminCasinoRoomDeclareView,
+    AdminCasinoTransactionListView,
+    AdminCasinoAnalyticsView,
+)
 
 
 def api_root_view(request):
@@ -229,6 +237,12 @@ urlpatterns = [
     path('api/admin/rooms/<str:room_id>/', AdminMatchRoomActionView.as_view(), name='admin-rooms-action-direct'),
     path('api/admin/live-rounds/', AdminLiveRoundListView.as_view(), name='admin-live-rounds-list'),
     path('api/admin/live-rounds/declare/', AdminLiveRoundDeclareView.as_view(), name='admin-live-rounds-declare'),
+    path('api/admin/casino/rooms/', AdminCasinoRoomListView.as_view(), name='admin-casino-rooms-list'),
+    path('api/admin/casino/rooms/<str:game_type>/<str:room_id>/', AdminCasinoRoomDetailView.as_view(), name='admin-casino-room-detail'),
+    path('api/admin/casino/rooms/<str:game_type>/<str:room_id>/declare/', AdminCasinoRoomDeclareView.as_view(), name='admin-casino-room-declare'),
+    path('api/admin/casino/rounds/', AdminCasinoRoundListView.as_view(), name='admin-casino-rounds-list'),
+    path('api/admin/casino/transactions/', AdminCasinoTransactionListView.as_view(), name='admin-casino-transactions-list'),
+    path('api/admin/casino/analytics/', AdminCasinoAnalyticsView.as_view(), name='admin-casino-analytics'),
     path('api/rooms/hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners-direct'),
     path('api/rooms/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias-direct'),
     path('api/banners/hero/', PublicHeroBannersView.as_view(), name='banners-hero-alias-direct'),

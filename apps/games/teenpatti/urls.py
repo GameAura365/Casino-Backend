@@ -15,12 +15,18 @@ from .views import (
     GameStateView,
     GameResultView,
     SettleTableView,
+    TeenPattiRoomListView,
+    TeenPattiLeaveRoomView,
+    TeenPattiHistoryView,
 )
 
 app_name = 'teenpatti'
 
 urlpatterns = [
+    path('rooms/', TeenPattiRoomListView.as_view(), name='rooms'),
     path('join-room/', JoinRoomView.as_view(), name='join-room'),
+    path('leave-room/', TeenPattiLeaveRoomView.as_view(), name='leave-room'),
+    path('history/', TeenPattiHistoryView.as_view(), name='history'),
     path('place-bet/', PlaceBetView.as_view(), name='place-bet'),
     path('deal/', DealView.as_view(), name='deal'),
     path('call/', CallView.as_view(), name='call'),

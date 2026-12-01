@@ -1,4 +1,4 @@
-from .room_views import RummyRoomListView, RummyJoinRoomView
+from .room_views import RummyRoomListView, RummyJoinRoomView, RummyLeaveRoomView
 from .game_views import (
     RummyStartGameView,
     RummyDrawCardView,
@@ -19,6 +19,7 @@ from .wallet_views import (
 __all__ = [
     'RummyRoomListView',
     'RummyJoinRoomView',
+    'RummyLeaveRoomView',
     'RummyStartGameView',
     'RummyDrawCardView',
     'RummyDiscardCardView',

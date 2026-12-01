@@ -231,11 +231,47 @@ class GameActivityService:
         if status_filter and status_filter != 'all':
             filtered = [r for r in filtered if r['status'] == status_filter.upper()]
 
+        # Enrich WIN records with admin commission deducted (from Admin commission WalletTransactions)
+        import re
+        from apps.wallets.models import WalletTransaction
+        commission_by_ref = {}
+        try:
+            comm_txs = WalletTransaction.objects.filter(
+                performed_by=user,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                description__icontains='win commission',
+            ).order_by('-created_at')[:200]
+            for ctx in comm_txs:
+                ref = str(ctx.reference_id or '').strip()
+                if not ref:
+                    continue
+                pct = 0.0
+                m = re.search(r'([\d.]+)%\s+win\s+commission', ctx.description or '', re.IGNORECASE)
+                if m:
+                    try:
+                        pct = float(m.group(1))
+                    except ValueError:
+                        pct = 0.0
+                commission_by_ref[ref] = (round(float(ctx.amount or 0), 2), pct)
+        except Exception:
+            pass
+
         # Strip internal sort key and cap at limit
         clean_records = []
         for r in filtered[:limit]:
             item = dict(r)
             item.pop('_sort_ts', None)
+            if item.get('status') == 'WIN':
+                rid = str(item.get('round_id') or '').strip()
+                comm_amt, comm_pct = commission_by_ref.get(rid, (0.0, 0.0))
+                item['admin_commission'] = comm_amt
+                item['commission_percentage'] = comm_pct
+                item['gross_won'] = round(float(item.get('coins_won') or 0) + comm_amt, 2)
+            else:
+                item['admin_commission'] = 0.0
+                item['commission_percentage'] = 0.0
+                item['gross_won'] = 0.0
             clean_records.append(item)
 
         return {

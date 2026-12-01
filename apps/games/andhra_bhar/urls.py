@@ -7,11 +7,13 @@ from .views.andhra_bhar_views import (
     GameStatusView,
     GameResultView,
     GameHistoryView,
+    AndhraBharRoomListView,
 )
 
 app_name = 'andhra_bhar'
 
 urlpatterns = [
+    path('rooms/', AndhraBharRoomListView.as_view(), name='rooms'),
     path('create/', CreateGameView.as_view(), name='create'),
     path('history/', GameHistoryView.as_view(), name='history'),
     path('<str:game_id>/', GameStatusView.as_view(), name='status'),

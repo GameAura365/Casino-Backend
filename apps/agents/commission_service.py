@@ -212,11 +212,16 @@ class AgentCommissionService:
         agent_profile = AgentProfile.objects.filter(user=agent_user).first()
         default_rate = agent_profile.commission_percentage if agent_profile else Decimal('0.00')
 
+        from django.db.models import Q
+
+        is_admin = getattr(agent_user, 'role', '') == 'ADMIN' or getattr(agent_user, 'is_superuser', False)
+        owner_filter = (Q(user__role='ADMIN') | Q(user__is_superuser=True)) if is_admin else Q(user=agent_user)
+
         qs = (
             WalletTransaction.objects
             .select_related('performed_by')
             .filter(
-                user=agent_user,
+                owner_filter,
                 transaction_type=WalletTransaction.TransactionType.CREDIT,
                 description__icontains='win commission',
             )

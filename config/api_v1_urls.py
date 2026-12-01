@@ -28,6 +28,9 @@ urlpatterns = [
     # Enterprise Teen Patti Game
     path('teenpatti/', include('apps.games.teenpatti.urls', namespace='teenpatti')),
 
+    # Rummy Game
+    path('rummy/', include('apps.games.rummy.urls', namespace='rummy')),
+
     # Match Rooms & Gameplay Sessions
     path('matches/', include('apps.matches.urls', namespace='matches')),
 

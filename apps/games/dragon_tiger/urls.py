@@ -10,12 +10,16 @@ from .views import (
     DragonTigerResultView,
     DragonTigerHistoryView,
     DragonTigerLeaderboardView,
+    DragonTigerRoomListView,
+    DragonTigerLeaveRoomView,
 )
 
 app_name = 'dragon_tiger'
 
 urlpatterns = [
+    path('rooms/', DragonTigerRoomListView.as_view(), name='rooms'),
     path('enter-room/', DragonTigerEnterRoomView.as_view(), name='enter-room'),
+    path('leave-room/', DragonTigerLeaveRoomView.as_view(), name='leave-room'),
     path('place-bet/', DragonTigerPlaceBetView.as_view(), name='place-bet'),
     path('confirm-bet/', DragonTigerConfirmBetView.as_view(), name='confirm-bet'),
     path('deal/', DragonTigerDealView.as_view(), name='deal'),

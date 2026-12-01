@@ -4,7 +4,8 @@ Tests:
 1. Room entry and initialization
 2. Bet validation (limits, choices, wallet balance)
 3. Atomic wallet deduction and bet confirmation
-4. Deal and settlement with demo pattern: WIN -> LOSE -> LOSE -> WIN...
+4. Deal and settlement with the shared 10-round Bot/User pattern:
+   BOT, USER, USER, BOT, BOT, BOT, USER, USER, BOT, BOT
 5. Payout ratio math: Dragon/Tiger (1:1) and Tie (8:1)
 6. Result lookup, user bet history, and leaderboard APIs
 """
@@ -15,6 +16,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from apps.wallet.services.wallet_service import WalletService
 from apps.games.dragon_tiger.models import DragonTigerRoom, DragonTigerRound, DragonTigerBet
+from apps.games.models import GamePatternCounter
 from apps.games.dragon_tiger.constants import (
     DragonTigerSelection,
     DragonTigerRoundStatus,
@@ -152,89 +154,47 @@ class DragonTigerTests(APITestCase):
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.available_coins, Decimal('900.00'))
 
-    def test_04_deal_settlement_demo_sequence_win_lose_lose(self):
+    def test_04_deal_settlement_bot_user_pattern(self):
         """
-        Tests the demo pattern sequence:
-        Round 1: WIN  -> User wins 1:1 on Dragon (+200 credit)
-        Round 2: LOSE -> User loses on Dragon (0 credit)
-        Round 3: LOSE -> User loses on Dragon (0 credit)
-        Round 4: WIN  -> User wins 1:1 on Dragon (+200 credit)
+        Tests the shared 10-round Bot/User pattern for Dragon Tiger:
+        Round 1: BOT  -> user loses on Dragon
+        Round 2: USER -> user wins 1:1 on Dragon (+200 credit)
+        Round 3: USER -> user wins 1:1 on Dragon (+200 credit)
+        Round 4: BOT  -> user loses on Dragon
         """
-        # Starting wallet balance: 1000
-        # --- Round 1: Expect WIN ---
-        r1_room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        # Place & confirm 100 on DRAGON
-        self.client.post(self.confirm_bet_url, {
-            "room_id": r1_room['room_id'],
-            "round_id": r1_room['round_id'],
-            "selection": "DRAGON",
-            "bet_amount": 100
-        }, format='json')
-        # Trigger Deal
-        deal1_res = self.client.post(self.deal_url, {
-            "room_id": r1_room['room_id'],
-            "round_id": r1_room['round_id']
-        }, format='json')
-        self.assertEqual(deal1_res.status_code, status.HTTP_200_OK)
-        deal1_data = deal1_res.data.get('data', deal1_res.data)
-        self.assertEqual(deal1_data['sequence_outcome'], "WIN")
-        self.assertEqual(deal1_data['result'], "DRAGON")
-        self.assertEqual(deal1_data['total_payout'], 200.0)  # 100 + 100
-        self.assertEqual(deal1_data['wallet_balance'], 1100.0)
+        # (expected sequence_outcome, expected wallet balance after the round)
+        expectations = [
+            ("LOSE", 900.0),
+            ("WIN", 1000.0),
+            ("WIN", 1100.0),
+            ("LOSE", 1000.0),
+        ]
 
-        # --- Round 2: Expect LOSE ---
-        r2_room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        self.client.post(self.confirm_bet_url, {
-            "room_id": r2_room['room_id'],
-            "round_id": r2_room['round_id'],
-            "selection": "DRAGON",
-            "bet_amount": 100
-        }, format='json')
-        deal2_res = self.client.post(self.deal_url, {
-            "room_id": r2_room['room_id'],
-            "round_id": r2_room['round_id']
-        }, format='json')
-        deal2_data = deal2_res.data.get('data', deal2_res.data)
-        self.assertEqual(deal2_data['sequence_outcome'], "LOSE")
-        self.assertNotEqual(deal2_data['result'], "DRAGON")
-        self.assertEqual(deal2_data['total_payout'], 0.0)
-        self.assertEqual(deal2_data['wallet_balance'], 1000.0)
+        for sequence_outcome, expected_balance in expectations:
+            room = self.client.post(self.enter_room_url, {}, format='json').data['data']
+            self.client.post(self.confirm_bet_url, {
+                "room_id": room['room_id'],
+                "round_id": room['round_id'],
+                "selection": "DRAGON",
+                "bet_amount": 100
+            }, format='json')
+            deal_res = self.client.post(self.deal_url, {
+                "room_id": room['room_id'],
+                "round_id": room['round_id']
+            }, format='json')
+            self.assertEqual(deal_res.status_code, status.HTTP_200_OK)
+            deal_data = deal_res.data.get('data', deal_res.data)
 
-        # --- Round 3: Expect LOSE ---
-        r3_room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        self.client.post(self.confirm_bet_url, {
-            "room_id": r3_room['room_id'],
-            "round_id": r3_room['round_id'],
-            "selection": "DRAGON",
-            "bet_amount": 100
-        }, format='json')
-        deal3_res = self.client.post(self.deal_url, {
-            "room_id": r3_room['room_id'],
-            "round_id": r3_room['round_id']
-        }, format='json')
-        deal3_data = deal3_res.data.get('data', deal3_res.data)
-        self.assertEqual(deal3_data['sequence_outcome'], "LOSE")
-        self.assertNotEqual(deal3_data['result'], "DRAGON")
-        self.assertEqual(deal3_data['total_payout'], 0.0)
-        self.assertEqual(deal3_data['wallet_balance'], 900.0)
-
-        # --- Round 4: Sequence repeats -> Expect WIN ---
-        r4_room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        self.client.post(self.confirm_bet_url, {
-            "room_id": r4_room['room_id'],
-            "round_id": r4_room['round_id'],
-            "selection": "DRAGON",
-            "bet_amount": 100
-        }, format='json')
-        deal4_res = self.client.post(self.deal_url, {
-            "room_id": r4_room['room_id'],
-            "round_id": r4_room['round_id']
-        }, format='json')
-        deal4_data = deal4_res.data.get('data', deal4_res.data)
-        self.assertEqual(deal4_data['sequence_outcome'], "WIN")
-        self.assertEqual(deal4_data['result'], "DRAGON")
-        self.assertEqual(deal4_data['total_payout'], 200.0)
-        self.assertEqual(deal4_data['wallet_balance'], 1000.0)
+            self.assertEqual(deal_data['sequence_outcome'], sequence_outcome)
+            if sequence_outcome == "WIN":
+                self.assertEqual(deal_data['winner_role'], "USER")
+                self.assertEqual(deal_data['result'], "DRAGON")
+                self.assertEqual(deal_data['total_payout'], 200.0)
+            else:
+                self.assertEqual(deal_data['winner_role'], "BOT")
+                self.assertNotEqual(deal_data['result'], "DRAGON")
+                self.assertEqual(deal_data['total_payout'], 0.0)
+            self.assertEqual(deal_data['wallet_balance'], expected_balance)
 
     def test_05_tie_payout_ratio_8_to_1(self):
         """
@@ -243,10 +203,11 @@ class DragonTigerTests(APITestCase):
         If Tie wins -> Payout is 100 + 800 = 900.
         """
         enter_res = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        # Ensure sequence index is at 0 (WIN)
-        room = DragonTigerRoom.objects.get(id=enter_res['room_id'])
-        room.sequence_index = 0
-        room.save()
+        # Force the next pattern round to be #2 (USER) so the user's TIE bet can win.
+        GamePatternCounter.objects.update_or_create(
+            game_type='DRAGON_TIGER',
+            defaults={'round_counter': 1},
+        )
 
         # Confirm bet on TIE
         self.client.post(self.confirm_bet_url, {
@@ -263,6 +224,7 @@ class DragonTigerTests(APITestCase):
         deal_data = deal_res.data.get('data', deal_res.data)
 
         self.assertEqual(deal_data['sequence_outcome'], "WIN")
+        self.assertEqual(deal_data['winner_role'], "USER")
         self.assertEqual(deal_data['result'], "TIE")
         self.assertEqual(deal_data['total_payout'], 900.0)  # 100 + 800 = 900
         # 1000 - 100 + 900 = 1800
