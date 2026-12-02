@@ -82,6 +82,8 @@ from apps.notifications.views import (
     NotificationListView,
     NotificationUnreadCountView,
     NotificationMarkReadView,
+    NotificationMarkAllReadView,
+    NotificationDeleteView,
 )
 from apps.rooms.views import (
     AdminMatchRoomListCreateView,
@@ -279,6 +281,13 @@ urlpatterns = [
     path('api/agent/notifications/', NotificationListView.as_view(), name='agent-notifications-direct'),
     path('api/agent/notifications/unread-count/', NotificationUnreadCountView.as_view(), name='agent-notifications-unread-count-direct'),
     path('api/agent/notifications/<int:notification_id>/read/', NotificationMarkReadView.as_view(), name='agent-notifications-mark-read-direct'),
+    path('api/agent/notifications/mark-all-read/', NotificationMarkAllReadView.as_view(), name='agent-notifications-mark-all-read-direct'),
+    path('api/agent/notifications/<int:notification_id>/', NotificationDeleteView.as_view(), name='agent-notifications-delete-direct'),
+    path('api/admin/notifications/', NotificationListView.as_view(), name='admin-notifications-direct'),
+    path('api/admin/notifications/unread-count/', NotificationUnreadCountView.as_view(), name='admin-notifications-unread-count-direct'),
+    path('api/admin/notifications/<int:notification_id>/read/', NotificationMarkReadView.as_view(), name='admin-notifications-mark-read-direct'),
+    path('api/admin/notifications/mark-all-read/', NotificationMarkAllReadView.as_view(), name='admin-notifications-mark-all-read-direct'),
+    path('api/admin/notifications/<int:notification_id>/', NotificationDeleteView.as_view(), name='admin-notifications-delete-direct'),
     path('api/agent/password-requests/', AgentPasswordResetRequestListView.as_view(), name='agent-password-requests-direct'),
     path('api/agent/password-requests/<int:request_id>/reset/', AgentPasswordResetApproveView.as_view(), name='agent-password-requests-reset-direct'),
     path('api/agent/password-requests/<int:request_id>/reject/', AgentPasswordResetRejectView.as_view(), name='agent-password-requests-reject-direct'),
