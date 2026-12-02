@@ -68,6 +68,9 @@ from apps.agents.support_views import (
     UserSupportRequestListCreateView,
     AgentSupportRequestListView,
     AgentSupportRequestStatusUpdateView,
+    AgentToAdminSupportListCreateView,
+    AdminSupportRequestListView,
+    AdminSupportRequestStatusUpdateView,
 )
 from apps.users.views import SeamlessAgentTokenView, UserGameActivityView
 from apps.wallets.views import (
@@ -287,6 +290,9 @@ urlpatterns = [
     path('api/agent/commissions/', AgentCommissionListView.as_view(), name='agent-commissions-direct'),
     path('api/agent/support-requests/', AgentSupportRequestListView.as_view(), name='agent-support-requests-direct'),
     path('api/agent/support-requests/<str:ticket_id>/status/', AgentSupportRequestStatusUpdateView.as_view(), name='agent-support-request-status-direct'),
+    path('api/agent/admin-support-requests/', AgentToAdminSupportListCreateView.as_view(), name='agent-to-admin-support-requests-direct'),
+    path('api/admin/support-requests/', AdminSupportRequestListView.as_view(), name='admin-support-requests-direct'),
+    path('api/admin/support-requests/<str:ticket_id>/status/', AdminSupportRequestStatusUpdateView.as_view(), name='admin-support-request-status-direct'),
     path('api/admin/commissions/', AdminCommissionListView.as_view(), name='admin-commissions-direct'),
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-direct'),
 

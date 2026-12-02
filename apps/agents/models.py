@@ -440,3 +440,56 @@ class UserSupportRequest(models.Model):
 
     def __str__(self):
         return f"{self.ticket_id} - {self.user_name} ({self.mobile_number}): {self.subject}"
+
+
+class AgentSupportRequest(models.Model):
+    """
+    Support request / subject raised by an Agent to the Platform Admin.
+    Displayed in the Admin Panel Support Tickets page with agent name, phone number, and subject.
+    """
+    class Status(models.TextChoices):
+        PENDING = 'Pending', 'Pending'
+        RESOLVED = 'Resolved', 'Resolved'
+        REJECTED = 'Rejected', 'Rejected'
+
+    ticket_id = models.CharField(
+        max_length=30,
+        unique=True,
+        editable=False,
+        db_index=True,
+        verbose_name="Ticket ID"
+    )
+    agent = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='raised_admin_support_requests',
+        verbose_name="Requesting Agent"
+    )
+    agent_name = models.CharField(max_length=150, verbose_name="Agent Name")
+    phone_number = models.CharField(max_length=20, verbose_name="Phone Number")
+    subject = models.CharField(max_length=255, verbose_name="Subject")
+    description = models.TextField(blank=True, default='', verbose_name="Description")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+        verbose_name="Ticket Status"
+    )
+    admin_note = models.TextField(blank=True, default='', verbose_name="Admin Note")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Agent Support Request'
+        verbose_name_plural = 'Agent Support Requests'
+        ordering = ['-created_at']
+
+    def save(self, *args, **kwargs):
+        if not self.ticket_id:
+            import uuid
+            self.ticket_id = f"AGT-{uuid.uuid4().hex[:6].upper()}"
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.ticket_id} - {self.agent_name} ({self.phone_number}): {self.subject}"

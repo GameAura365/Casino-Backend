@@ -42,6 +42,7 @@ from .views import (
 from .support_views import (
     AgentSupportRequestListView,
     AgentSupportRequestStatusUpdateView,
+    AgentToAdminSupportListCreateView,
 )
 from apps.accounts.views import (
     AgentPasswordResetRequestListView,
@@ -154,7 +155,8 @@ urlpatterns = [
     # 7.4 Agent Commission Earnings Report (Per-User & Per-Game)
     path('commissions/', AgentCommissionListView.as_view(), name='agent-commissions'),
 
-    # 7.5 Agent Support Requests from Downline Users
+    # 7.5 Agent Support Requests from Downline Users & Agent-to-Admin Support
     path('support-requests/', AgentSupportRequestListView.as_view(), name='agent-support-requests'),
     path('support-requests/<str:ticket_id>/status/', AgentSupportRequestStatusUpdateView.as_view(), name='agent-support-request-status'),
+    path('admin-support-requests/', AgentToAdminSupportListCreateView.as_view(), name='agent-to-admin-support-requests'),
 ]
