@@ -145,3 +145,27 @@ class RummyEndToEndTests(TestCase):
         self.assertEqual(drop_resp.data['data']['result']['winner_id'], self.p2.id)
         self.assertEqual(RummyGameSession.objects.get(id=game_id).status, RummyGameSession.Status.COMPLETED)
 
+    def test_table_buy_in_respects_available_balance(self):
+        wallet = WalletService.get_or_create_wallet(self.p1)
+        wallet.available_coins = Decimal('15.00')
+        wallet.save(update_fields=['available_coins', 'updated_at'])
+
+        over_balance = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '16', 'round_id': 'TEST-OVER-BALANCE'},
+            format='json',
+        )
+        self.assertEqual(over_balance.status_code, 400)
+        self.assertIn('available Rummy balance is 15.00', over_balance.data['message'])
+
+        exact_balance = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '15', 'round_id': 'TEST-EXACT-BALANCE'},
+            format='json',
+        )
+        self.assertEqual(exact_balance.status_code, 200)
+        self.assertEqual(Decimal(str(exact_balance.data['data']['wallet_balance'])), Decimal('0.00'))
+
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, Decimal('0.00'))
+

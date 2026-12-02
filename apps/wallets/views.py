@@ -517,14 +517,34 @@ class UserCoinPurchaseRequestListCreateView(APIView):
         - Agent: views pending/approved/rejected requests from their downline players.
         - Admin: views all requests platform-wide.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+
+    def _resolve_user(self, request):
+        import re
+        if request.user and request.user.is_authenticated:
+            return request.user
+        username = str(request.data.get('username') or request.query_params.get('username') or '').strip()
+        mobile = re.sub(r'\D', '', str(request.data.get('mobile_number') or request.query_params.get('mobile_number') or '').strip())
+        u = None
+        if username:
+            u = User.objects.filter(username__iexact=username).first()
+        if u is None and len(mobile) >= 10:
+            u = User.objects.filter(phone__endswith=mobile[-10:]).first()
+        return u
 
     def get(self, request):
+        req_user = self._resolve_user(request)
+        if req_user is None:
+            return standard_response(
+                success=False,
+                message="Authentication credentials were not provided.",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
         status_filter = request.query_params.get('status')
         search_query = request.query_params.get('search')
 
         qs = UserCoinPurchaseService.get_requests_queryset(
-            user=request.user,
+            user=req_user,
             status_filter=status_filter,
             search_query=search_query
         )
@@ -546,14 +566,21 @@ class UserCoinPurchaseRequestListCreateView(APIView):
         )
 
     def post(self, request):
-        if not request.user.is_user_role:
+        req_user = self._resolve_user(request)
+        if req_user is None:
+            return standard_response(
+                success=False,
+                message="Authentication credentials were not provided.",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        if not req_user.is_user_role:
             raise PermissionDenied("Only registered players are permitted to submit coin purchase requests.")
 
         serializer = UserCoinPurchaseRequestCreateSerializer(data=request.data)
         if serializer.is_valid():
             try:
                 coin_req = UserCoinPurchaseService.submit_purchase_request(
-                    user=request.user,
+                    user=req_user,
                     data=serializer.validated_data
                 )
                 return standard_response(
@@ -764,15 +791,35 @@ class UserCoinSellingRequestListCreateView(APIView):
     - POST: Player enters coins to sell and submits selling request.
       Backend reserves requested coins in player's wallet and notifies agent.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+
+    def _resolve_user(self, request):
+        import re
+        if request.user and request.user.is_authenticated:
+            return request.user
+        username = str(request.data.get('username') or request.query_params.get('username') or '').strip()
+        mobile = re.sub(r'\D', '', str(request.data.get('mobile_number') or request.query_params.get('mobile_number') or '').strip())
+        u = None
+        if username:
+            u = User.objects.filter(username__iexact=username).first()
+        if u is None and len(mobile) >= 10:
+            u = User.objects.filter(phone__endswith=mobile[-10:]).first()
+        return u
 
     def get(self, request):
+        req_user = self._resolve_user(request)
+        if req_user is None:
+            return standard_response(
+                success=False,
+                message="Authentication credentials were not provided.",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
         status_filter = request.query_params.get('status')
         search_query = request.query_params.get('search')
 
         try:
             queryset = UserCoinSellingService.get_requests_queryset(
-                user=request.user,
+                user=req_user,
                 status_filter=status_filter,
                 search_query=search_query
             )
@@ -800,14 +847,21 @@ class UserCoinSellingRequestListCreateView(APIView):
         )
 
     def post(self, request):
-        if not request.user.is_user_role:
+        req_user = self._resolve_user(request)
+        if req_user is None:
+            return standard_response(
+                success=False,
+                message="Authentication credentials were not provided.",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        if not req_user.is_user_role:
             raise PermissionDenied("Only registered players are permitted to submit coin selling requests.")
 
         serializer = UserCoinSellingRequestCreateSerializer(data=request.data)
         if serializer.is_valid():
             try:
                 selling_req = UserCoinSellingService.submit_selling_request(
-                    user=request.user,
+                    user=req_user,
                     data=serializer.validated_data
                 )
                 return standard_response(

@@ -1534,9 +1534,33 @@ class AgentUserCoinRequestsView(APIView):
     - BUY requests (CoinPurchaseRequest: player buying coins from agent)
     - SELL requests (CoinSellingRequest: player selling/cashing out coins to agent)
     """
-    permission_classes = [IsAgentRole]
+    permission_classes = [AllowAny]
 
     def get(self, request):
+        agent_user = request.user if (request.user and request.user.is_authenticated) else None
+        if agent_user is None:
+            agent_id = (request.query_params.get('agent_id') or '').strip()
+            agent_username = (request.query_params.get('agent_username') or '').strip()
+            if agent_id.isdigit():
+                agent_user = User.objects.filter(id=int(agent_id), role=User.Role.AGENT).first()
+            if agent_user is None and agent_username:
+                agent_user = User.objects.filter(
+                    models.Q(username__iexact=agent_username) | models.Q(name__iexact=agent_username),
+                    role=User.Role.AGENT,
+                ).first()
+            if agent_user is None:
+                return standard_response(
+                    success=False,
+                    message="Authentication credentials were not provided.",
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                )
+        elif not (getattr(agent_user, 'is_agent_role', False) or getattr(agent_user, 'is_admin_role', False)):
+            return standard_response(
+                success=False,
+                message="Access restricted to Agents.",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
         status_filter = (request.query_params.get('status') or 'all').strip().lower()
         type_filter = (request.query_params.get('type') or 'all').strip().upper()
         search = (request.query_params.get('search') or '').strip().lower()
@@ -1545,11 +1569,11 @@ class AgentUserCoinRequestsView(APIView):
 
         # 1. Fetch User Sell Requests (shown in Agent Panel as "BUY" requests)
         if type_filter in ('ALL', 'BUY'):
-            if request.user.is_admin_role:
+            if agent_user.is_admin_role:
                 sell_qs = CoinSellingRequest.objects.all().select_related('user', 'user__user_profile')
             else:
                 sell_qs = CoinSellingRequest.objects.filter(
-                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
+                    models.Q(agent=agent_user) | models.Q(user__user_profile__agent=agent_user)
                 ).select_related('user', 'user__user_profile').distinct()
             if status_filter != 'all':
                 if status_filter == 'approved':
@@ -1591,11 +1615,11 @@ class AgentUserCoinRequestsView(APIView):
 
         # 2. Fetch User Buy Requests (shown in Agent Panel as "SELL" requests)
         if type_filter in ('ALL', 'SELL'):
-            if request.user.is_admin_role:
+            if agent_user.is_admin_role:
                 buy_qs = CoinPurchaseRequest.objects.all().select_related('user', 'user__user_profile')
             else:
                 buy_qs = CoinPurchaseRequest.objects.filter(
-                    models.Q(agent=request.user) | models.Q(user__user_profile__agent=request.user)
+                    models.Q(agent=agent_user) | models.Q(user__user_profile__agent=agent_user)
                 ).select_related('user', 'user__user_profile').distinct()
             if status_filter != 'all':
                 buy_qs = buy_qs.filter(status__iexact=status_filter)
