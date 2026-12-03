@@ -4,7 +4,7 @@ Thin controller layer for game operations.
 """
 from rest_framework import status
 from rest_framework.views import APIView
-from core.permissions import IsAdminRole
+from apps.accounts.permissions import IsAdminOrManagerRole
 from core.utils import standard_response
 from apps.games.serializers import (
     GameDetailSerializer,
@@ -17,7 +17,7 @@ from apps.games.services import GameService
 
 
 class AdminGameListCreateView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         status_filter = request.query_params.get('status')
@@ -43,7 +43,7 @@ class AdminGameListCreateView(APIView):
 
 
 class AdminGameDetailView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request, game_id_or_slug):
         game = GameService.get_game_by_id_or_slug(game_id_or_slug)
@@ -66,7 +66,7 @@ class AdminGameDetailView(APIView):
 
 
 class AdminGameToggleStatusView(APIView):
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, game_id_or_slug):
         game = GameService.get_game_by_id_or_slug(game_id_or_slug)

@@ -34,6 +34,7 @@ from .serializers import (
     UserLoginSerializer,
     AgentLoginSerializer,
     AdminLoginSerializer,
+    CasinoManagerLoginSerializer,
     LogoutSerializer,
     UserProfileResponseSerializer,
     UserProfileUpdateSerializer,
@@ -316,6 +317,160 @@ class AdminLoginView(APIView):
             message="Admin login failed.",
             errors=serializer.errors,
             status_code=status.HTTP_401_UNAUTHORIZED
+        )
+
+
+class CasinoManagerLoginView(APIView):
+    """
+    Casino Manager Login (POST /api/casino-manager/login/)
+    Authenticates Managers (role=MANAGER) or Admins (role=ADMIN) using email, mobile, or username.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = CasinoManagerLoginSerializer(data=request.data)
+        if serializer.is_valid():
+            result = serializer.validated_data
+            user = result['user']
+            profile_data = UserProfileResponseSerializer(user).data
+            return standard_response(
+                success=True,
+                message="Casino Manager login successful.",
+                data={
+                    "tokens": {
+                        "access": result['access_token'],
+                        "refresh": result['refresh_token'],
+                        "token_type": "Bearer",
+                    },
+                    "token": result['access_token'],
+                    "access_token": result['access_token'],
+                    "refresh_token": result['refresh_token'],
+                    "manager": profile_data,
+                    "user": profile_data,
+                },
+                status_code=status.HTTP_200_OK,
+            )
+        return standard_response(
+            success=False,
+            message="Casino Manager login failed.",
+            errors=serializer.errors,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+def _format_manager_dto(user: User) -> dict:
+    return {
+        "id": str(user.id),
+        "fullName": user.name or user.username,
+        "mobile": user.phone,
+        "email": user.email,
+        "status": "active" if user.is_active else "inactive",
+        "createdAt": user.created_at.isoformat(),
+    }
+
+
+class AdminManagerListCreateView(APIView):
+    """
+    GET /api/admin/managers/ -> list all Casino Managers
+    POST /api/admin/managers/ -> onboard a new Casino Manager
+    """
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        managers = User.objects.filter(role=User.Role.MANAGER).order_by('-created_at')
+        return standard_response(
+            success=True,
+            message="Managers retrieved successfully.",
+            data=[_format_manager_dto(m) for m in managers],
+            status_code=status.HTTP_200_OK,
+        )
+
+    def post(self, request):
+        full_name = str(request.data.get('fullName') or request.data.get('name') or '').strip()
+        mobile = str(request.data.get('mobile') or request.data.get('phone') or '').strip()
+        email = str(request.data.get('email') or '').strip().lower()
+        password = str(request.data.get('password') or '')
+
+        if not full_name or not mobile or not email or not password:
+            return standard_response(
+                success=False,
+                message="fullName, mobile, email, and password are required.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if User.objects.filter(email__iexact=email).exists():
+            return standard_response(
+                success=False,
+                message="A manager with this email address already exists.",
+                errors={"field": "email"},
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        if User.objects.filter(phone=mobile).exists():
+            return standard_response(
+                success=False,
+                message="A manager with this mobile number already exists.",
+                errors={"field": "mobile"},
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        base_username = email.split('@')[0] or 'manager'
+        username = base_username
+        counter = 1
+        while User.objects.filter(username__iexact=username).exists():
+            username = f"{base_username}{counter}"
+            counter += 1
+
+        manager = User.objects.create_user(
+            username=username,
+            email=email,
+            phone=mobile,
+            password=password,
+            name=full_name,
+            role=User.Role.MANAGER,
+            is_verified=True,
+            is_active=True,
+        )
+
+        return standard_response(
+            success=True,
+            message="Manager onboarded successfully",
+            data=_format_manager_dto(manager),
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class AdminManagerStatusView(APIView):
+    """
+    PATCH /api/admin/managers/<manager_id>/status/ -> toggle manager active/inactive
+    """
+    permission_classes = [IsAdminRole]
+
+    def patch(self, request, manager_id: str):
+        manager = User.objects.filter(id=manager_id, role=User.Role.MANAGER).first()
+        if not manager:
+            return standard_response(
+                success=False,
+                message="Manager not found.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        next_status = str(request.data.get('status') or '').strip().lower()
+        if next_status not in ('active', 'inactive'):
+            return standard_response(
+                success=False,
+                message="Status must be 'active' or 'inactive'.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        manager.is_active = next_status == 'active'
+        manager.save(update_fields=['is_active'])
+
+        return standard_response(
+            success=True,
+            message=f"Manager marked as {next_status}",
+            data=_format_manager_dto(manager),
+            status_code=status.HTTP_200_OK,
         )
 
 

@@ -18,6 +18,20 @@ class IsAdminRole(BasePermission):
         )
 
 
+class IsAdminOrManagerRole(BasePermission):
+    """
+    Allows access to Platform Administrators (ADMIN) or Casino Managers (MANAGER).
+    """
+    message = "Access restricted to Administrators or Casino Managers."
+
+    def has_permission(self, request, view):
+        return bool(
+            request.user
+            and request.user.is_authenticated
+            and (request.user.is_admin_role or request.user.is_manager_role)
+        )
+
+
 class IsAgentRole(BasePermission):
     """
     Allows access only to authenticated users with AGENT role who have completed initial password change.

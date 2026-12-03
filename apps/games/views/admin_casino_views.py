@@ -10,7 +10,7 @@ from django.db.models import Sum
 from rest_framework import status
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsAdminRole
+from apps.accounts.permissions import IsAdminOrManagerRole
 from apps.games.models import Game
 from apps.games.services.result_control_service import GameResultControlService
 from apps.games.dragon_tiger.models import DragonTigerRoom, DragonTigerRound, DragonTigerBet
@@ -47,7 +47,7 @@ def _normalize_game_type(raw: str) -> str:
 
 class AdminCasinoRoomListView(APIView):
     """GET /api/admin/casino/rooms/ - List every individual room across all 5 games."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         game_filter = _normalize_game_type(request.query_params.get('game_type', ''))
@@ -140,7 +140,7 @@ class AdminCasinoRoomDetailView(APIView):
     GET /api/admin/casino/rooms/<game_type>/<room_id>/
     Detailed room monitor: participating users, individual bets, total bet, rounds, winners/losers, settlement status.
     """
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request, game_type: str, room_id: str):
         gt = _normalize_game_type(game_type)
@@ -311,7 +311,7 @@ class AdminCasinoRoomDetailView(APIView):
 
 class AdminCasinoRoundListView(APIView):
     """GET /api/admin/casino/rounds/ - Active & completed rounds across all 5 games."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         gt_filter = _normalize_game_type(request.query_params.get('game_type', ''))
@@ -414,7 +414,7 @@ class AdminCasinoRoundListView(APIView):
 
 class AdminCasinoRoomDeclareView(APIView):
     """POST /api/admin/casino/rooms/<game_type>/<room_id>/declare/ - Admin declares result for a room/round."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, game_type: str, room_id: str):
         gt = _normalize_game_type(game_type)
@@ -460,7 +460,7 @@ class AdminCasinoRoomDeclareView(APIView):
 
 class AdminCasinoTransactionListView(APIView):
     """GET /api/admin/casino/transactions/ - Admin view of wallet transactions & game history."""
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         user_id = request.query_params.get('user_id')
@@ -500,7 +500,7 @@ class AdminCasinoAnalyticsView(APIView):
     Aggregates real per-game analytics (revenueCoins, betsCount, playerPayoutCoins, winRate, chartData)
     across Teen Patti, Andar Bahar, Lucky 7, Dragon Tiger, and Rummy.
     """
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         from datetime import timedelta

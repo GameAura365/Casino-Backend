@@ -71,6 +71,7 @@ class User(AbstractUser):
 
     class Role(models.TextChoices):
         ADMIN = 'ADMIN', 'Admin'
+        MANAGER = 'MANAGER', 'Casino Manager'
         AGENT = 'AGENT', 'Agent'
         USER = 'USER', 'User'
 
@@ -146,6 +147,10 @@ class User(AbstractUser):
     @property
     def is_user_role(self) -> bool:
         return self.role == self.Role.USER
+
+    @property
+    def is_manager_role(self) -> bool:
+        return self.role == self.Role.MANAGER
 
     def __str__(self):
         return f"{self.username} [{self.role}] - {self.phone}"

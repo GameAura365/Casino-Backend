@@ -347,6 +347,9 @@ class BaseRoleLoginSerializer(serializers.Serializer):
         elif self.expected_role == User.Role.USER:
             if not user.is_user_role:
                 raise serializers.ValidationError({"error": "Access denied. Player/User account required."})
+        elif self.expected_role == User.Role.MANAGER:
+            if not (user.is_manager_role or user.is_admin_role):
+                raise serializers.ValidationError({"error": "Access denied. Casino Manager credentials required."})
 
         # Generate SimpleJWT tokens
         refresh = RefreshToken.for_user(user)
@@ -373,6 +376,10 @@ class AgentLoginSerializer(BaseRoleLoginSerializer):
 
 class AdminLoginSerializer(BaseRoleLoginSerializer):
     expected_role = User.Role.ADMIN
+
+
+class CasinoManagerLoginSerializer(BaseRoleLoginSerializer):
+    expected_role = User.Role.MANAGER
 
 
 # ============================================================================
