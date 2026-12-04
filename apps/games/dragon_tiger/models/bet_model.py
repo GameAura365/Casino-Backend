@@ -49,6 +49,13 @@ class DragonTigerBet(BaseModel):
         db_index=True,
         verbose_name="Win/Loss Status"
     )
+    client_request_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Client Idempotency Key"
+    )
 
     class Meta:
         db_table = 'dragon_tiger_bets'

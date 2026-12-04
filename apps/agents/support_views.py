@@ -388,6 +388,8 @@ def _serialize_agent_support_request(obj: AgentSupportRequest) -> dict:
         'adminNote': obj.admin_note,
         'createdAt': created_iso.replace('T', ' ')[:16],
         'lastUpdated': updated_iso.replace('T', ' ')[:16],
+        'created_at': created_iso,
+        'updated_at': updated_iso,
         'thread': [],
     }
 
@@ -481,7 +483,7 @@ class AgentToAdminSupportListCreateView(APIView):
             admins = UserModel.objects.filter(Q(role='ADMIN') | Q(is_superuser=True), is_active=True)
             for adm in admins:
                 NotificationService.create_notification(
-                    recipient=adm,
+                    user=adm,
                     title=f"Agent Support Request: {obj.agent_name}",
                     message=f"{obj.agent_name} ({obj.phone_number}): {obj.subject}",
                     notification_type='SYSTEM',

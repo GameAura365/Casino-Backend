@@ -116,6 +116,10 @@ class GameResultControlService:
 
         if obj.status == AdminRoundOverride.Status.SETTLED:
             raise ValueError(f"Round {gt} #{rid} is already settled.")
+        if obj.admin_result:
+            raise ValueError(f"Result '{obj.admin_result}' has already been declared for {gt} #{rid}.")
+        if obj.window_expires_at and timezone.now() > obj.window_expires_at:
+            raise ValueError(f"Result declaration window has closed for {gt} #{rid}.")
 
         obj.admin_result = side
         obj.declared_by = admin_user

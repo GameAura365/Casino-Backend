@@ -1299,6 +1299,11 @@ class UserGameRoomService:
                 f"Cannot start room: match is currently {room.get_match_status_display()}."
             )
 
+        # Enforce scheduled room open time set by Admin
+        is_open, _, open_msg = AdminMatchRoomService.check_room_open_time(room)
+        if not is_open:
+            raise RoomNotWaitingException(open_msg)
+
         seated_players = list(room.players.filter(
             status__in=[RoomPlayer.Status.WAITING, RoomPlayer.Status.READY]
         ))
@@ -1542,9 +1547,14 @@ class AdminMatchRoomService:
         custom_rules = room.custom_rules or {}
         game_title = room.game.title if room.game else "Casino Room"
         game_slug = room.game.slug if room.game else "teenpatti"
-        banner_img = custom_rules.get("banner_image")
-        if not banner_img or banner_img.startswith("blob:"):
-            banner_img = DEFAULT_GAME_BANNERS.get(game_title) or (room.game.banner.url if room.game and room.game.banner else DEFAULT_GAME_BANNERS['Teen Patti'])
+        raw_banner = custom_rules.get("banner_image")
+        has_custom_banner = bool(
+            raw_banner and isinstance(raw_banner, str) and not raw_banner.startswith("blob:")
+        )
+        banner_img = raw_banner if has_custom_banner else (
+            DEFAULT_GAME_BANNERS.get(game_title)
+            or (room.game.banner.url if room.game and room.game.banner else DEFAULT_GAME_BANNERS['Teen Patti'])
+        )
 
         bot_count = 0
         if hasattr(room, 'bot_config') and room.bot_config:
@@ -1563,6 +1573,9 @@ class AdminMatchRoomService:
         )
 
         status_val = custom_rules.get("status") or ("Live" if is_open_now else "Scheduled")
+        # Never advertise a future scheduled room as Live, even if it was simulated as joined.
+        if not is_open_now:
+            status_val = "Scheduled"
 
         return {
             "id": f"room-{room.id}",
@@ -1571,6 +1584,7 @@ class AdminMatchRoomService:
             "gameTitle": game_title,
             "gameSlug": game_slug,
             "bannerImage": banner_img,
+            "hasCustomBanner": has_custom_banner,
             "dateTime": date_time,
             "opensAtDisplay": opens_at_display,
             "isOpenNow": is_open_now,
@@ -1610,6 +1624,11 @@ class AdminMatchRoomService:
             banner_image = DEFAULT_GAME_BANNERS.get(game.title, DEFAULT_GAME_BANNERS['Teen Patti'])
 
         date_time = data.get("dateTime") or data.get("date_time") or timezone.now().isoformat()
+        scheduled_dt = cls.parse_scheduled_datetime(date_time)
+        if scheduled_dt is None:
+            raise ValueError("Invalid dateTime. Provide a valid ISO 8601 date and time.")
+        # Persist a timezone-aware value so the user-facing open-time gate is unambiguous.
+        date_time = scheduled_dt.isoformat()
         custom_name = data.get("name") or f"{game.title} Room #{random.randint(100, 999)}"
 
         # Ensure unique name per game
@@ -1826,39 +1845,35 @@ class AdminBannerService:
 class HeroBannerService:
     """
     Public service providing hero banners for the user portal hero section.
+
+    Only Admin-created rooms that actually have an uploaded Create Room banner
+    are exposed. Seeded/demo promotional slides and fallback artwork are not
+    returned, so the user hero mirrors exactly what Admin uploaded.
     """
 
     @classmethod
     def get_hero_banners(cls) -> list:
-        ensure_default_games()
-        ensure_default_banners()
-
         banners = []
 
-        # 1. Active Platform Banners uploaded by Admin via CMS
-        platform_banners = PlatformBanner.objects.filter(is_active=True).order_by('slot_number', 'id')
-        for pb in platform_banners:
-            banners.append({
-                "id": f"banner-{pb.id}",
-                "image": pb.image_url,
-                "title": pb.title or pb.slot_title or "Special Promotion",
-                "subtitle": pb.subtitle or "Featured Arena Duel & Live Casino",
-                "link": pb.link_url or "/casino",
-                "category": "banner",
-                "tag": pb.tag or "PROMO",
-                "slotNumber": pb.slot_number,
-                "slotTitle": pb.slot_title or f"Slot {pb.slot_number}",
-            })
-
-        # 2. Active GameRooms created by Admin
-        rooms = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config').order_by('-created_at')[:8]
+        rooms = (
+            GameRoom.objects
+            .filter(is_active=True)
+            .select_related('game')
+            .order_by('-created_at')[:8]
+        )
         for r in rooms:
             custom_rules = r.custom_rules or {}
+            banner_img = custom_rules.get("banner_image")
+            if (
+                not banner_img
+                or not isinstance(banner_img, str)
+                or banner_img.startswith("blob:")
+            ):
+                # No Admin-uploaded banner for this room: never substitute demo art.
+                continue
+
             game_title = r.game.title if r.game else "Live Game"
             game_slug, game_route = get_game_slug_and_route(game_title)
-            banner_img = custom_rules.get("banner_image")
-            if not banner_img or banner_img.startswith("blob:"):
-                banner_img = DEFAULT_GAME_BANNERS.get(game_title, DEFAULT_GAME_BANNERS['Teen Patti'])
 
             status_str = custom_rules.get("status", "Live")
             min_c = int(r.min_entry_coins)

@@ -11,6 +11,8 @@ from .dragon_tiger_views import (
     DragonTigerLeaderboardView,
     DragonTigerRoomListView,
     DragonTigerLeaveRoomView,
+    DragonTigerDealNowView,
+    DragonTigerLiveStateView,
 )
 
 __all__ = [
@@ -23,5 +25,7 @@ __all__ = [
     'DragonTigerLeaderboardView',
     'DragonTigerRoomListView',
     'DragonTigerLeaveRoomView',
+    'DragonTigerDealNowView',
+    'DragonTigerLiveStateView',
 ]
 

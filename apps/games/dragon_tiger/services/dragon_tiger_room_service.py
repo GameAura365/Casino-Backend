@@ -30,8 +30,11 @@ class DragonTigerRoomService:
 
         # Ensure active betting round exists
         round_obj = DragonTigerRoundRepository.get_or_create_active_round(room)
+        from apps.games.dragon_tiger.services.dragon_tiger_sync_service import DragonTigerSyncService
+        snapshot = DragonTigerSyncService.build_round_snapshot(room, round_obj)
 
         return {
+            **snapshot,
             "room_id": room.id,
             "room_name": room.room_name,
             "status": round_obj.status,

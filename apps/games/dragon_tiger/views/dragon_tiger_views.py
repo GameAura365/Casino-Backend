@@ -20,6 +20,7 @@ from apps.games.dragon_tiger.services import (
     DragonTigerRoomService,
     DragonTigerBetService,
     DragonTigerSettlementService,
+    DragonTigerSyncService,
 )
 from apps.games.dragon_tiger.repositories import (
     DragonTigerRoundRepository,
@@ -90,7 +91,8 @@ class DragonTigerConfirmBetView(APIView):
             room_id=serializer.validated_data['room_id'],
             round_id=serializer.validated_data['round_id'],
             selection=serializer.validated_data['selection'],
-            bet_amount=serializer.validated_data['bet_amount']
+            bet_amount=serializer.validated_data['bet_amount'],
+            client_request_id=serializer.validated_data.get('client_request_id', ''),
         )
         return standard_response(
             data=data,
@@ -252,6 +254,50 @@ class DragonTigerLeaveRoomView(APIView):
         return standard_response(
             data={"room_id": room_id, "left": True},
             message="Left Dragon Tiger room successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class DragonTigerDealNowView(APIView):
+    """
+    POST /api/v1/dragon-tiger/deal-now/
+    Triggers the authoritative 2-second Deal Now countdown followed by the 18-second game timer.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = DealRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerSyncService.trigger_deal_now(
+            room_id=serializer.validated_data['room_id'],
+            round_id=serializer.validated_data['round_id'],
+            user=request.user,
+        )
+        return standard_response(
+            data=data,
+            message="Deal Now countdown started.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class DragonTigerLiveStateView(APIView):
+    """
+    GET /api/v1/dragon-tiger/state/?room_id=&round_id=
+    Returns the authoritative round snapshot for reconnection / page refresh recovery.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        room_id = request.query_params.get('room_id')
+        round_id = request.query_params.get('round_id')
+        data = DragonTigerSyncService.get_live_state(
+            room_id=int(room_id) if room_id else None,
+            round_id=int(round_id) if round_id else None,
+        )
+        return standard_response(
+            data=data,
+            message="Live Dragon Tiger state retrieved successfully.",
             status_code=status.HTTP_200_OK,
         )
 

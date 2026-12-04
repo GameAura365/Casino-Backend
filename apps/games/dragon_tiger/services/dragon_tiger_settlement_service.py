@@ -199,6 +199,10 @@ class DragonTigerSettlementService:
             wallet = WalletService.get_or_create_wallet(user)
             wallet_balance = float(wallet.available_coins)
 
+        transaction.on_commit(
+            lambda r_id=room.id, rd_id=round_obj.id, nr_id=next_round.id: cls._broadcast_round_settled(r_id, rd_id, nr_id)
+        )
+
         return {
             "message": "Round completed and settled",
             "round_id": round_obj.id,
@@ -214,6 +218,29 @@ class DragonTigerSettlementService:
             "wallet_balance": wallet_balance,
             "next_round": cls._next_round_payload(next_round)
         }
+
+    @staticmethod
+    def _broadcast_round_settled(room_id: int, round_id: int, next_round_id: int) -> None:
+        from apps.games.dragon_tiger.services.dragon_tiger_sync_service import DragonTigerSyncService
+        room = DragonTigerRoomRepository.get_by_id(room_id)
+        round_obj = DragonTigerRoundRepository.get_by_id(round_id)
+        next_round = DragonTigerRoundRepository.get_by_id(next_round_id)
+        if room and round_obj:
+            settled_snap = DragonTigerSyncService.build_round_snapshot(room, round_obj)
+            DragonTigerSyncService.broadcast_event(room.id, 'game_result_declared', settled_snap)
+            next_snap = DragonTigerSyncService.build_round_snapshot(room, next_round) if next_round else settled_snap
+            DragonTigerSyncService.broadcast_event(
+                room.id,
+                'round_completed',
+                {
+                    'completed_round_id': round_obj.id,
+                    'result': round_obj.result,
+                    'dragon_card': round_obj.dragon_card,
+                    'tiger_card': round_obj.tiger_card,
+                    'next_round': next_snap,
+                    **next_snap,
+                },
+            )
 
     @staticmethod
     def _is_admin(user) -> bool:

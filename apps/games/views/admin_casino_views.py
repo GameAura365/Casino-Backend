@@ -429,6 +429,31 @@ class AdminCasinoRoomDeclareView(APIView):
             )
 
         try:
+            if gt == 'DRAGON_TIGER' and str(room_id).isdigit() and str(round_id).isdigit():
+                from apps.games.dragon_tiger.services import DragonTigerSyncService
+                snapshot = DragonTigerSyncService.declare_result(
+                    admin_user=request.user,
+                    room_id=int(room_id),
+                    round_id=int(round_id),
+                    winning_side=winning_side,
+                )
+                logger.info(
+                    "[ADMIN RESULT DECLARATION] admin=%s game=%s room=%s round=%s result=%s",
+                    request.user.username, gt, room_id, round_id, snapshot['declared_result'],
+                )
+                return standard_response(
+                    data={
+                        'game_type': 'DRAGON_TIGER',
+                        'room_id': room_id,
+                        'round_id': str(snapshot['round_id']),
+                        'admin_result': snapshot['declared_result'],
+                        'status': 'DECLARED',
+                        **snapshot,
+                    },
+                    message=f"Result '{snapshot['declared_result']}' declared for DRAGON_TIGER room {room_id} (#{snapshot['round_id']}).",
+                    status_code=status.HTTP_200_OK,
+                )
+
             override = GameResultControlService.admin_declare_result(
                 admin_user=request.user,
                 game_type=gt,
@@ -450,12 +475,32 @@ class AdminCasinoRoomDeclareView(APIView):
                 message=f"Result '{override.admin_result}' declared for {override.game_type} room {room_id} (#{override.round_id}).",
                 status_code=status.HTTP_200_OK,
             )
-        except ValueError as exc:
+        except Exception as exc:
+            msg = getattr(exc, 'message', None) or str(exc)
             return standard_response(
                 success=False,
-                message=str(exc),
+                message=msg,
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+
+
+class AdminCasinoLiveStateView(APIView):
+    """GET /api/admin/casino/live-state/?room_id=&round_id= - Authoritative live sync state for Casino Manager."""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.games.dragon_tiger.services import DragonTigerSyncService
+        room_id = request.query_params.get('room_id')
+        round_id = request.query_params.get('round_id')
+        data = DragonTigerSyncService.get_live_state(
+            room_id=int(room_id) if room_id else None,
+            round_id=int(round_id) if round_id else None,
+        )
+        return standard_response(
+            data=data,
+            message='Casino manager live state retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
 
 
 class AdminCasinoTransactionListView(APIView):

@@ -80,7 +80,8 @@ class DragonTigerBetService:
         room_id: int,
         round_id: int,
         selection: str,
-        bet_amount: Any
+        bet_amount: Any,
+        client_request_id: str = ''
     ) -> Dict[str, Any]:
         """
         Step 7 in Dragon Tiger Flow:
@@ -112,6 +113,29 @@ class DragonTigerBetService:
             else:
                 raise ValidationException(message="Betting window for this round is closed.")
 
+        # Idempotent duplicate-request guard
+        clean_req_id = (client_request_id or '').strip()[:64]
+        if clean_req_id:
+            from apps.games.dragon_tiger.models import DragonTigerBet
+            existing_bet = DragonTigerBet.objects.filter(
+                user=user,
+                round=round_obj,
+                client_request_id=clean_req_id,
+            ).first()
+            if existing_bet:
+                wallet = WalletService.get_or_create_wallet(user)
+                return {
+                    "message": "Bet confirmed successfully",
+                    "bet_id": existing_bet.id,
+                    "room_id": room.id,
+                    "round_id": round_obj.id,
+                    "selection": existing_bet.selection,
+                    "bet_amount": float(existing_bet.amount),
+                    "wallet_balance": float(wallet.available_coins),
+                    "status": "confirmed",
+                    "duplicate_prevented": True,
+                }
+
         # Atomic wallet deduction with select_for_update
         wallet, tx = WalletService.debit_coins(
             user=user,
@@ -136,7 +160,14 @@ class DragonTigerBetService:
             user=user,
             round_obj=round_obj,
             selection=clean_selection,
-            amount=amount
+            amount=amount,
+            client_request_id=clean_req_id or None,
+        )
+
+        from apps.games.dragon_tiger.services.dragon_tiger_sync_service import DragonTigerSyncService
+        bet_totals = DragonTigerSyncService.get_bet_totals(round_obj)
+        transaction.on_commit(
+            lambda r_id=room.id, rd_id=round_obj.id, b_id=bet.id: cls._broadcast_committed_bet(r_id, rd_id, b_id)
         )
 
         return {
@@ -147,6 +178,17 @@ class DragonTigerBetService:
             "selection": bet.selection,
             "bet_amount": float(bet.amount),
             "wallet_balance": float(wallet.available_coins),
-            "status": "confirmed"
+            "status": "confirmed",
+            "bet_totals": bet_totals,
         }
+
+    @staticmethod
+    def _broadcast_committed_bet(room_id: int, round_id: int, bet_id: int) -> None:
+        from apps.games.dragon_tiger.models import DragonTigerBet
+        from apps.games.dragon_tiger.services.dragon_tiger_sync_service import DragonTigerSyncService
+        room = DragonTigerRoomRepository.get_by_id(room_id)
+        round_obj = DragonTigerRoundRepository.get_by_id(round_id)
+        bet = DragonTigerBet.objects.select_related('user').filter(id=bet_id).first()
+        if room and round_obj and bet:
+            DragonTigerSyncService.broadcast_bet_update(room, round_obj, bet)
 

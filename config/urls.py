@@ -118,6 +118,7 @@ from apps.games.views.admin_casino_views import (
     AdminCasinoRoomDeclareView,
     AdminCasinoTransactionListView,
     AdminCasinoAnalyticsView,
+    AdminCasinoLiveStateView,
 )
 
 
@@ -261,6 +262,7 @@ urlpatterns = [
     path('api/admin/casino/rounds/', AdminCasinoRoundListView.as_view(), name='admin-casino-rounds-list'),
     path('api/admin/casino/transactions/', AdminCasinoTransactionListView.as_view(), name='admin-casino-transactions-list'),
     path('api/admin/casino/analytics/', AdminCasinoAnalyticsView.as_view(), name='admin-casino-analytics'),
+    path('api/admin/casino/live-state/', AdminCasinoLiveStateView.as_view(), name='admin-casino-live-state'),
     path('api/rooms/hero-banners/', PublicHeroBannersView.as_view(), name='public-hero-banners-direct'),
     path('api/rooms/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners-alias-direct'),
     path('api/banners/hero/', PublicHeroBannersView.as_view(), name='banners-hero-alias-direct'),

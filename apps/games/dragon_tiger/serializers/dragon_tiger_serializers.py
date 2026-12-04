@@ -23,6 +23,7 @@ class ConfirmBetRequestSerializer(serializers.Serializer):
     round_id = serializers.IntegerField(required=True)
     selection = serializers.ChoiceField(choices=[c[0] for c in DragonTigerSelection.choices])
     bet_amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal('1.00'))
+    client_request_id = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
 
 
 class DealRequestSerializer(serializers.Serializer):

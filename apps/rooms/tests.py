@@ -34,7 +34,7 @@ from .models import (
     generate_unique_gameroom_code,
     generate_unique_room_code,
 )
-from .services import AdminGameRoomService, RoomService, UserGameRoomService
+from .services import AdminGameRoomService, AdminMatchRoomService, RoomService, UserGameRoomService
 
 User = get_user_model()
 
@@ -1329,5 +1329,98 @@ class UserGameRoomAPITests(RoomManagementBaseTestCase):
         self.assertIsNotNone(resp2.data['data']['active_room'])
         self.assertEqual(resp2.data['data']['active_room']['seat_number'], 1)
         self.assertEqual(resp2.data['data']['active_room']['status'], "WAITING")
+
+
+class ScheduledRoomTimeGateTests(RoomManagementBaseTestCase):
+    """
+    Admin-created rooms must only open at/after their scheduled time.
+    These tests cover schedule validation, the public open-check API, and the
+    backend join/start gates that protect against direct API calls.
+    """
+
+    def _schedule_label(self, hours=2):
+        from datetime import timedelta
+        from django.utils import timezone
+        from zoneinfo import ZoneInfo
+
+        return (timezone.now().astimezone(ZoneInfo('Asia/Kolkata')) + timedelta(hours=hours)).strftime(
+            '%Y-%m-%dT%H:%M'
+        )
+
+    def _create_future_room(self):
+        return AdminMatchRoomService.create_match(
+            admin_user=self.admin_user,
+            data={
+                'gameTitle': self.active_game.slug,
+                'dateTime': self._schedule_label(),
+                'minCoins': 50,
+                'maxCoins': 1000,
+                'seatingCapacity': 4,
+            }
+        )
+
+    def test_admin_created_future_room_is_closed(self):
+        room = self._create_future_room()
+        is_open, scheduled_dt, message = AdminMatchRoomService.check_room_open_time(room)
+        self.assertFalse(is_open)
+        self.assertIsNotNone(scheduled_dt)
+        self.assertIn('will open at', message)
+
+    def test_admin_schedule_is_normalized_to_ist(self):
+        room = self._create_future_room()
+        self.assertTrue(room.custom_rules['date_time'].endswith('+05:30'))
+
+    def test_admin_create_room_rejects_invalid_schedule(self):
+        with self.assertRaises(ValueError):
+            AdminMatchRoomService.create_match(
+                admin_user=self.admin_user,
+                data={
+                    'gameTitle': self.active_game.slug,
+                    'dateTime': 'not-a-real-date',
+                    'minCoins': 50,
+                    'maxCoins': 1000,
+                }
+            )
+
+    def test_public_open_check_returns_open_time(self):
+        room = self._create_future_room()
+        response = self.client_anon.get(f'/api/rooms/scheduled/room-{room.id}/open/')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(response.data['data']['can_open'])
+        self.assertIn('will open at', response.data['message'])
+        self.assertIn('opensAtDisplay', response.data['data']['room'])
+
+    def test_user_cannot_join_future_scheduled_room(self):
+        room = self._create_future_room()
+        with self.assertRaises(RoomNotWaitingException) as ctx:
+            UserGameRoomService.join_game_room(
+                user=self.player_host,
+                room_identifier=room.id,
+                entry_coins=Decimal('100.00')
+            )
+        self.assertIn('will open at', str(ctx.exception))
+
+    def test_room_cannot_start_before_scheduled_time(self):
+        room = self._create_future_room()
+        RoomPlayer.objects.create(
+            room=room,
+            user=self.player_host,
+            seat_number=1,
+            is_bot=False,
+            status=RoomPlayer.Status.WAITING,
+            coins_locked=Decimal('100.00')
+        )
+        RoomPlayer.objects.create(
+            room=room,
+            user=self.player_guest1,
+            seat_number=2,
+            is_bot=False,
+            status=RoomPlayer.Status.WAITING,
+            coins_locked=Decimal('100.00')
+        )
+
+        with self.assertRaises(RoomNotWaitingException) as ctx:
+            UserGameRoomService.start_game(self.admin_user, room.id)
+        self.assertIn('will open at', str(ctx.exception))
 
 

@@ -12,7 +12,14 @@ class DragonTigerBetRepository:
     """Handles database queries for Player Dragon Tiger Bets."""
 
     @classmethod
-    def create_bet(cls, user, round_obj: DragonTigerRound, selection: str, amount: Decimal) -> DragonTigerBet:
+    def create_bet(
+        cls,
+        user,
+        round_obj: DragonTigerRound,
+        selection: str,
+        amount: Decimal,
+        client_request_id: Optional[str] = None,
+    ) -> DragonTigerBet:
         """Creates a pending bet record for user on specified round."""
         return DragonTigerBet.objects.create(
             user=user,
@@ -20,7 +27,8 @@ class DragonTigerBetRepository:
             selection=selection,
             amount=amount,
             payout=Decimal('0.00'),
-            win_status=DragonTigerWinStatus.PENDING
+            win_status=DragonTigerWinStatus.PENDING,
+            client_request_id=client_request_id,
         )
 
     @classmethod
