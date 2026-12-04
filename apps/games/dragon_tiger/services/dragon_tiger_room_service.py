@@ -18,6 +18,9 @@ class DragonTigerRoomService:
         Fetches or creates default room, discovers/spawns active round,
         and returns room & round parameters.
         """
+        from apps.games.services.game_config_guard import GameConfigGuard
+        GameConfigGuard.validate_game_active('dragon-tiger')
+
         if room_id:
             room = DragonTigerRoomRepository.get_by_id(room_id)
             if not room:

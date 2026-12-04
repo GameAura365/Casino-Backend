@@ -503,6 +503,250 @@ class AdminCasinoLiveStateView(APIView):
         )
 
 
+class CasinoManagerGameListView(APIView):
+    """
+    GET /api/casino-manager/games/
+    Returns all games along with Admin-created rooms, coin limits, and active/inactive status.
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.games.services import GameService
+        from apps.rooms.models import GameRoom
+        from apps.rooms.services import AdminMatchRoomService, ensure_default_games
+
+        ensure_default_games()
+        games = GameService.get_all_games(
+            status_filter=request.query_params.get('status'),
+            game_type=request.query_params.get('game_type'),
+            search_query=request.query_params.get('search'),
+        )
+        payload = []
+        for g in games:
+            rooms_qs = GameRoom.objects.filter(game=g).select_related('game', 'bot_config', 'created_by').order_by('-created_at')
+            rooms_dto = [AdminMatchRoomService.format_match_dto(r) for r in rooms_qs]
+            active_rooms = sum(1 for r in rooms_qs if r.is_active and r.status == GameRoom.Status.ACTIVE)
+            payload.append({
+                'id': str(g.id),
+                'slug': g.slug,
+                'title': g.title,
+                'game_type': g.game_type,
+                'category': g.get_game_type_display(),
+                'min_entry_coins': float(g.min_entry_coins),
+                'max_entry_coins': float(g.max_entry_coins),
+                'minLimit': float(g.min_entry_coins),
+                'maxLimit': float(g.max_entry_coins),
+                'status': 'Active' if (g.is_active and g.status == Game.Status.ACTIVE) else 'Inactive',
+                'backend_status': g.status,
+                'is_active': g.is_active,
+                'rooms_count': len(rooms_dto),
+                'active_rooms_count': active_rooms,
+                'rooms': rooms_dto,
+            })
+
+        return standard_response(
+            data={'games': payload, 'count': len(payload)},
+            message='Casino manager games retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class CasinoManagerGameLimitsView(APIView):
+    """
+    PATCH/PUT/POST /api/casino-manager/games/<game_id_or_slug>/limits/
+    Allows Casino Manager to set min/max coin limits on a game and propagates to rooms & User Panel.
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def patch(self, request, game_id_or_slug: str):
+        return self._update_limits(request, game_id_or_slug)
+
+    def put(self, request, game_id_or_slug: str):
+        return self._update_limits(request, game_id_or_slug)
+
+    def post(self, request, game_id_or_slug: str):
+        return self._update_limits(request, game_id_or_slug)
+
+    def _update_limits(self, request, game_id_or_slug: str):
+        from apps.games.services import GameService
+
+        game = GameService.get_game_by_id_or_slug(game_id_or_slug)
+        raw_min = (
+            request.data.get('min_entry_coins')
+            if request.data.get('min_entry_coins') is not None
+            else (request.data.get('minLimit') if request.data.get('minLimit') is not None else request.data.get('min_bet'))
+        )
+        raw_max = (
+            request.data.get('max_entry_coins')
+            if request.data.get('max_entry_coins') is not None
+            else (request.data.get('maxLimit') if request.data.get('maxLimit') is not None else request.data.get('max_bet'))
+        )
+        if raw_min is None or raw_max is None:
+            return standard_response(
+                success=False,
+                message='minLimit and maxLimit (or min_entry_coins and max_entry_coins) are required.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            min_val = Decimal(str(raw_min))
+            max_val = Decimal(str(raw_max))
+        except Exception:
+            return standard_response(
+                success=False,
+                message='Coin limits must be valid numbers.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if min_val < Decimal('1'):
+            return standard_response(
+                success=False,
+                message='Minimum limit must be at least 1 coin.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if max_val <= min_val:
+            return standard_response(
+                success=False,
+                message='Maximum limit must be greater than minimum limit.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        updated = GameService.update_game(game, {
+            'min_entry_coins': min_val,
+            'max_entry_coins': max_val,
+        })
+        return standard_response(
+            data={
+                'id': str(updated.id),
+                'slug': updated.slug,
+                'title': updated.title,
+                'min_entry_coins': float(updated.min_entry_coins),
+                'max_entry_coins': float(updated.max_entry_coins),
+                'minLimit': float(updated.min_entry_coins),
+                'maxLimit': float(updated.max_entry_coins),
+                'status': 'Active' if (updated.is_active and updated.status == Game.Status.ACTIVE) else 'Inactive',
+                'is_active': updated.is_active,
+            },
+            message=f"Updated coin limits for {updated.title} ({min_val} - {max_val}).",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class CasinoManagerGameToggleStatusView(APIView):
+    """
+    POST/PATCH /api/casino-manager/games/<game_id_or_slug>/toggle-status/
+    Allows Casino Manager to enable or disable a game (reflected immediately in User Panel).
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def post(self, request, game_id_or_slug: str):
+        return self._toggle(request, game_id_or_slug)
+
+    def patch(self, request, game_id_or_slug: str):
+        return self._toggle(request, game_id_or_slug)
+
+    def _toggle(self, request, game_id_or_slug: str):
+        from apps.games.services import GameService
+
+        game = GameService.get_game_by_id_or_slug(game_id_or_slug)
+        raw_status = request.data.get('status')
+        raw_active = request.data.get('is_active')
+        updated = GameService.toggle_game_status(
+            game=game,
+            new_status=raw_status,
+            is_active=raw_active,
+        )
+        return standard_response(
+            data={
+                'id': str(updated.id),
+                'slug': updated.slug,
+                'title': updated.title,
+                'status': 'Active' if (updated.is_active and updated.status == Game.Status.ACTIVE) else 'Inactive',
+                'backend_status': updated.status,
+                'is_active': updated.is_active,
+            },
+            message=f"{updated.title} is now {'Active' if updated.is_active else 'Inactive'}.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class CasinoManagerRoomListView(APIView):
+    """
+    GET /api/casino-manager/rooms/
+    Lists all Admin-created GameRooms for the Casino Manager portal.
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.rooms.services import AdminMatchRoomService
+        search = request.query_params.get('search', '')
+        game_filter = request.query_params.get('game', '') or request.query_params.get('gameTitle', '')
+        rooms = AdminMatchRoomService.list_matches(search=search, game_filter=game_filter)
+        data = [AdminMatchRoomService.format_match_dto(r) for r in rooms]
+        return standard_response(
+            data={'rooms': data, 'count': len(data)},
+            message='Casino manager rooms retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class CasinoManagerLiveEnginesView(APIView):
+    """
+    GET /api/casino-manager/live-engines/
+    Returns real-time server-synced Game Settings engines (Dragon Tiger, Andar Bahar,
+    Lucky 7, Teen Patti, Rummy) with 2s start delay, 15s declare window, 20s user timer,
+    side-wise spot totals, and individual user bets.
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.games.services.casino_manager_live_service import CasinoManagerLiveEngineService
+        engines = CasinoManagerLiveEngineService.get_live_engines()
+        return standard_response(
+            data={'engines': engines, 'count': len(engines)},
+            message='Live game engine configurations retrieved successfully.',
+            status_code=status.HTTP_200_OK,
+        )
+
+
+class CasinoManagerLiveEngineDeclareView(APIView):
+    """
+    POST /api/casino-manager/live-engines/<game_slug>/declare/
+    Manager declares winning side during the 15-second declaration window (2s after start).
+    """
+    permission_classes = [IsAdminOrManagerRole]
+
+    def post(self, request, game_slug: str):
+        from apps.games.services.casino_manager_live_service import CasinoManagerLiveEngineService
+        winning_side = str(request.data.get('winning_side') or request.data.get('result') or '').strip()
+        round_id = request.data.get('round_id')
+        if not winning_side:
+            return standard_response(
+                success=False,
+                message='winning_side is required.',
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            res = CasinoManagerLiveEngineService.declare_live_engine_result(
+                manager_user=request.user,
+                game_slug=game_slug,
+                winning_side=winning_side,
+                round_id=round_id,
+            )
+            return standard_response(
+                data=res,
+                message=f"Winner '{res['declared_winner']}' declared successfully.",
+                status_code=status.HTTP_200_OK,
+            )
+        except Exception as exc:
+            msg = getattr(exc, 'message', None) or str(exc)
+            return standard_response(
+                success=False,
+                message=msg,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+
 class AdminCasinoTransactionListView(APIView):
     """GET /api/admin/casino/transactions/ - Admin view of wallet transactions & game history."""
     permission_classes = [IsAdminOrManagerRole]

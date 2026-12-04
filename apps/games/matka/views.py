@@ -1,0 +1,287 @@
+"""
+REST API Views for Satta Matka (User Portal & Admin Portal).
+"""
+import uuid
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsAdminOrManagerRole
+from apps.games.matka.models import MatkaBet, MatkaHoliday, MatkaMarket, MatkaRate, MatkaResult, MatkaSettlement
+from apps.games.matka.services import MatkaService, ensure_default_seed
+from core.utils import standard_response
+
+
+class MatkaUserMarketListView(APIView):
+    """GET /api/matka/markets/"""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        ensure_default_seed()
+        markets = MatkaMarket.objects.filter(is_active=True).order_by('-created_at')
+        data = [MatkaService.serialize_market_for_user(m) for m in markets]
+        return standard_response(data={'markets': data}, message='Matka markets retrieved successfully.')
+
+
+class MatkaResultListView(APIView):
+    """GET /api/matka/results/?market_id="""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        ensure_default_seed()
+        qs = MatkaResult.objects.select_related('market').order_by('-declared_at')
+        market_id = request.query_params.get('market_id')
+        if market_id:
+            qs = qs.filter(market__market_id=market_id)
+        data = [MatkaService.serialize_result(r) for r in qs[:100]]
+        return standard_response(data={'results': data}, message='Matka results retrieved successfully.')
+
+
+class MatkaConfigListView(APIView):
+    """GET /api/matka/configs/"""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        configs = MatkaService.get_rates_dict_for_user()
+        return standard_response(data={'configs': configs}, message='Matka game configurations retrieved.')
+
+
+class MatkaUserBetListView(APIView):
+    """GET /api/matka/bets/"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        qs = MatkaBet.objects.filter(user=request.user).select_related('user', 'market').order_by('-created_at')[:100]
+        data = [MatkaService.serialize_bet_for_user(b) for b in qs]
+        return standard_response(data={'bets': data}, message='User Matka bets retrieved successfully.')
+
+
+class MatkaPlaceBetView(APIView):
+    """POST /api/matka/place-bet/"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        market_id = request.data.get('marketId') or request.data.get('market_id') or ''
+        game_type = request.data.get('gameType') or request.data.get('game_type') or ''
+        session = request.data.get('session') or 'OPEN'
+        numbers = request.data.get('numbers') or []
+        amount_per_number = request.data.get('amountPerNumber') or request.data.get('amount_per_number') or 0
+        idempotency_key = request.data.get('idempotencyKey') or request.data.get('idempotency_key')
+
+        res = MatkaService.place_bet(
+            user=request.user,
+            market_id=market_id,
+            game_type=game_type,
+            session=session,
+            numbers=numbers,
+            amount_per_number=amount_per_number,
+            idempotency_key=idempotency_key,
+        )
+        return standard_response(
+            data=res,
+            message=res['message'],
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class MatkaAdminMarketListCreateView(APIView):
+    """GET / POST /api/matka/admin/markets/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        ensure_default_seed()
+        markets = MatkaMarket.objects.all().order_by('-created_at')
+        data = [MatkaService.serialize_market_for_admin(m) for m in markets]
+        return standard_response(data={'markets': data}, message='Admin Matka markets retrieved.')
+
+    def post(self, request):
+        market = MatkaService.create_market(request.data)
+        return standard_response(
+            data={'market': MatkaService.serialize_market_for_admin(market)},
+            message=f"Matka market '{market.name}' created successfully.",
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class MatkaAdminMarketStatusView(APIView):
+    """PATCH / POST /api/matka/admin/markets/<market_id>/status/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def patch(self, request, market_id: str):
+        return self._update(request, market_id)
+
+    def post(self, request, market_id: str):
+        return self._update(request, market_id)
+
+    def _update(self, request, market_id: str):
+        live_status = request.data.get('liveStatus') or request.data.get('live_status') or request.data.get('status')
+        market = MatkaService.update_market_status(market_id, live_status)
+        return standard_response(
+            data={'market': MatkaService.serialize_market_for_admin(market)},
+            message=f"Market '{market.name}' status updated to {market.live_status}.",
+        )
+
+
+class MatkaAdminDeclareResultView(APIView):
+    """POST /api/matka/admin/declare-result/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def post(self, request):
+        market_id = request.data.get('marketId') or request.data.get('market_id') or ''
+        open_pana = request.data.get('openPana') or request.data.get('open_pana') or ''
+        close_pana = request.data.get('closePana') or request.data.get('close_pana') or ''
+        stage = request.data.get('stage') or 'full'
+        result_date = request.data.get('date') or request.data.get('result_date')
+
+        res = MatkaService.declare_result(
+            admin_user=request.user,
+            market_id=market_id,
+            open_pana=open_pana,
+            close_pana=close_pana,
+            stage=stage,
+            result_date=result_date,
+        )
+        return standard_response(
+            data=res,
+            message=f"Result declared: {res['derivedResult']}",
+        )
+
+
+class MatkaAdminBetListView(APIView):
+    """GET /api/matka/admin/bets/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        qs = MatkaBet.objects.select_related('user', 'market').order_by('-created_at')[:200]
+        data = [MatkaService.serialize_bet_for_admin(b) for b in qs]
+        return standard_response(data={'bets': data}, message='Admin Matka bets retrieved.')
+
+
+class MatkaAdminRateListView(APIView):
+    """GET /api/matka/admin/rates/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        ensure_default_seed()
+        rates = MatkaRate.objects.all().order_by('id')
+        data = [
+            {
+                'gameTypeId': r.game_type_id,
+                'gameTypeName': r.game_type_name,
+                'payoutRatio': r.payout_ratio,
+                'minBet': float(r.min_bet),
+                'maxBet': float(r.max_bet),
+            }
+            for r in rates
+        ]
+        return standard_response(data={'rates': data}, message='Matka rates retrieved.')
+
+
+class MatkaAdminRateUpdateView(APIView):
+    """PATCH / POST /api/matka/admin/rates/<game_type_id>/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def patch(self, request, game_type_id: str):
+        return self._update(request, game_type_id)
+
+    def post(self, request, game_type_id: str):
+        return self._update(request, game_type_id)
+
+    def _update(self, request, game_type_id: str):
+        new_rate = request.data.get('payoutRatio') or request.data.get('payout_ratio') or ''
+        min_bet = request.data.get('minBet') or request.data.get('min_bet')
+        max_bet = request.data.get('maxBet') or request.data.get('max_bet')
+        r = MatkaService.update_rate(game_type_id, new_rate, min_bet=min_bet, max_bet=max_bet)
+        return standard_response(
+            data={
+                'rate': {
+                    'gameTypeId': r.game_type_id,
+                    'gameTypeName': r.game_type_name,
+                    'payoutRatio': r.payout_ratio,
+                    'minBet': float(r.min_bet),
+                    'maxBet': float(r.max_bet),
+                }
+            },
+            message=f"Rate updated for {r.game_type_name} ({r.payout_ratio}).",
+        )
+
+
+class MatkaAdminSettlementListView(APIView):
+    """GET /api/matka/admin/settlements/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        qs = MatkaSettlement.objects.select_related('market').order_by('-settled_at')[:100]
+        data = [MatkaService.serialize_settlement(s) for s in qs]
+        return standard_response(data={'settlements': data}, message='Matka settlements retrieved.')
+
+
+class MatkaAdminSettlementVoidView(APIView):
+    """POST /api/matka/admin/settlements/<settlement_id>/void/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def post(self, request, settlement_id: str):
+        s = MatkaSettlement.objects.filter(settlement_id=settlement_id).first()
+        if not s:
+            return standard_response(
+                success=False,
+                message='Settlement not found.',
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        s.status = MatkaSettlement.Status.ROLLED_BACK
+        s.save(update_fields=['status', 'updated_at'])
+        return standard_response(
+            data={'settlement': MatkaService.serialize_settlement(s)},
+            message=f"Settlement {s.settlement_id} marked rolled back.",
+        )
+
+
+class MatkaAdminHolidayListCreateView(APIView):
+    """GET / POST /api/matka/admin/holidays/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        qs = MatkaHoliday.objects.all().order_by('-created_at')
+        data = [
+            {
+                'id': h.holiday_id,
+                'date': h.date,
+                'marketName': h.market_name,
+                'reason': h.reason,
+                'type': h.holiday_type,
+            }
+            for h in qs
+        ]
+        return standard_response(data={'holidays': data}, message='Matka holidays retrieved.')
+
+    def post(self, request):
+        h = MatkaHoliday.objects.create(
+            holiday_id=f"HOL-{uuid.uuid4().hex[:5].upper()}",
+            date=str(request.data.get('date') or ''),
+            market_name=str(request.data.get('marketName') or 'All Markets'),
+            reason=str(request.data.get('reason') or 'Holiday'),
+            holiday_type=str(request.data.get('type') or 'Full Day Close'),
+        )
+        return standard_response(
+            data={
+                'holiday': {
+                    'id': h.holiday_id,
+                    'date': h.date,
+                    'marketName': h.market_name,
+                    'reason': h.reason,
+                    'type': h.holiday_type,
+                }
+            },
+            message='Matka holiday added successfully.',
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class MatkaAdminHolidayDeleteView(APIView):
+    """DELETE /api/matka/admin/holidays/<holiday_id>/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def delete(self, request, holiday_id: str):
+        MatkaHoliday.objects.filter(holiday_id=holiday_id).delete()
+        return standard_response(message='Matka holiday deleted.')
+

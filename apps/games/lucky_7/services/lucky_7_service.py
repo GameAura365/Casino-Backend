@@ -161,6 +161,7 @@ class Lucky7Service:
             user=user,
             user_selection=bet_type_clean,
             bet_amount=bet.bet_amount,
+            window_seconds=17,
         )
 
         return {

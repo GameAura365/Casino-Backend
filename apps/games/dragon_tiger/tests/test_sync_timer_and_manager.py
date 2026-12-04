@@ -173,32 +173,64 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         self.assertEqual(deal_dup.status_code, status.HTTP_200_OK)
         self.assertTrue(deal_dup.data['data']['already_started'])
 
-        # Simulate t = +2s (game timer starts at 20s)
+        # Simulate t = +2s (2s start delay finishes -> 15s manager declare window opens, 18s left for user of 20s)
         rd = DragonTigerRound.objects.get(id=round_id)
         t0 = rd.deal_now_started_at
-        snap_20 = DragonTigerSyncService.build_round_snapshot(
+        snap_before_2s = DragonTigerSyncService.build_round_snapshot(
+            self.room, rd, now=t0 + timedelta(seconds=1)
+        )
+        self.assertFalse(snap_before_2s['visible_in_manager'])
+        self.assertFalse(snap_before_2s['can_declare_result'])
+
+        snap_2s = DragonTigerSyncService.build_round_snapshot(
             self.room, rd, now=t0 + timedelta(seconds=2)
         )
-        self.assertEqual(snap_20['phase'], 'game_timer')
-        self.assertEqual(snap_20['deal_now_remaining_seconds'], 0)
-        self.assertEqual(snap_20['game_remaining_seconds'], 20)
-        self.assertTrue(snap_20['can_declare_result'])
+        self.assertEqual(snap_2s['phase'], 'game_timer')
+        self.assertTrue(snap_2s['visible_in_manager'])
+        self.assertEqual(snap_2s['manager_remaining_seconds'], 15)
+        self.assertEqual(snap_2s['user_remaining_seconds'], 18)
+        self.assertTrue(snap_2s['can_declare_result'])
 
-        # Check at 18s, 12s, 5s, 2s, 1s, 0s remaining
-        for elapsed, expected_rem, expected_can_declare in [
-            (4, 18, True),
-            (10, 12, True),
-            (17, 5, True),
-            (20, 2, False),
-            (21, 1, False),
-            (22, 0, False),
+        # Check at elapsed 4s, 10s, 16s, 17s (manager 15s closed), 19s, 20s (user timer ends)
+        for elapsed, expected_user_rem, expected_mgr_rem, expected_can_declare in [
+            (4, 16, 13, True),
+            (10, 10, 7, True),
+            (16, 4, 1, True),
+            (17, 3, 0, False),
+            (19, 1, 0, False),
+            (20, 0, 0, False),
         ]:
             rd.refresh_from_db()
             snap = DragonTigerSyncService.build_round_snapshot(
                 self.room, rd, now=t0 + timedelta(seconds=elapsed)
             )
-            self.assertEqual(snap['game_remaining_seconds'], expected_rem)
+            self.assertEqual(snap['user_remaining_seconds'], expected_user_rem)
+            self.assertEqual(snap['manager_remaining_seconds'], expected_mgr_rem)
             self.assertEqual(snap['can_declare_result'], expected_can_declare)
+
+        # Verify /api/casino-manager/live-engines/ returns individual user bets & timer
+        rd.deal_now_started_at = timezone.now() - timedelta(seconds=5)
+        rd.game_started_at = rd.deal_now_started_at + timedelta(seconds=2)
+        rd.declaration_deadline = rd.game_started_at + timedelta(seconds=15)
+        rd.declaration_locked = False
+        rd.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline', 'declaration_locked'])
+
+        self.client.force_authenticate(user=self.manager)
+        eng_resp = self.client.get('/api/casino-manager/live-engines/')
+        self.assertEqual(eng_resp.status_code, status.HTTP_200_OK)
+        dt_engine = next(e for e in eng_resp.data['data']['engines'] if e['id'] == 'dragon-tiger')
+        self.assertEqual(dt_engine['phase'], 'LIVE')
+        self.assertTrue(dt_engine['canDeclare'])
+        self.assertEqual(dt_engine['userBets'][0]['username'], 'dt_sync_u1')
+        self.assertEqual(dt_engine['userBets'][0]['selection'], 'Dragon')
+
+        decl_eng = self.client.post(
+            '/api/casino-manager/live-engines/dragon-tiger/declare/',
+            {'winning_side': 'Tiger', 'round_id': rd.id},
+            format='json',
+        )
+        self.assertEqual(decl_eng.status_code, status.HTTP_200_OK)
+        self.assertEqual(decl_eng.data['data']['declared_winner'], 'Tiger')
 
     @patch.object(DragonTigerSyncService, '_ensure_timer_thread', return_value=None)
     def test_4_and_5_manager_declaration_window_and_security(self, _mock_thread):
@@ -209,12 +241,12 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         self.client.force_authenticate(user=self.user1)
         self.client.post('/api/v1/dragon-tiger/deal-now/', {'room_id': self.room.id, 'round_id': round_id}, format='json')
 
-        # Move timestamps back by 8s so we are at ~14s remaining (valid declaration window)
+        # Move timestamps back by 8s so we are at 6s into the 15s declaration window (valid!)
         rd = DragonTigerRound.objects.get(id=round_id)
         now = timezone.now()
         rd.deal_now_started_at = now - timedelta(seconds=8)
         rd.game_started_at = now - timedelta(seconds=6)
-        rd.declaration_deadline = rd.game_started_at + timedelta(seconds=18)
+        rd.declaration_deadline = rd.game_started_at + timedelta(seconds=15)
         rd.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline'])
 
         # Unauthorized regular user cannot declare
@@ -261,10 +293,10 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
 
         rd2 = DragonTigerRound.objects.get(id=round2_id)
         now2 = timezone.now()
-        # 18 seconds elapsed in 20s game_timer -> 2 seconds remaining (locked!)
-        rd2.deal_now_started_at = now2 - timedelta(seconds=20)
-        rd2.game_started_at = now2 - timedelta(seconds=18)
-        rd2.declaration_deadline = rd2.game_started_at + timedelta(seconds=18)
+        # 17 seconds elapsed -> 15s declaration window expired (final 3s lockout!)
+        rd2.deal_now_started_at = now2 - timedelta(seconds=17)
+        rd2.game_started_at = now2 - timedelta(seconds=15)
+        rd2.declaration_deadline = rd2.game_started_at + timedelta(seconds=15)
         rd2.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline'])
 
         self.client.force_authenticate(user=self.manager)

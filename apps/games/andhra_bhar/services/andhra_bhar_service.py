@@ -141,6 +141,7 @@ class AndhraBharService:
             user=user,
             user_selection=clean_selection,
             bet_amount=amount,
+            window_seconds=17,
         )
 
         # Atomically deduct bet amount

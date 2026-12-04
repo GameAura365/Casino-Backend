@@ -12,14 +12,24 @@ class GameConfigGuard:
     """Validates that a game is active and the bet amount is within admin-configured limits."""
 
     @staticmethod
-    def validate_game_bet(slug: str, bet_amount) -> None:
+    def validate_game_active(slug: str) -> None:
+        game = Game.objects.filter(slug=slug).first()
+        if not game:
+            return
+        if not game.is_active or game.status != Game.Status.ACTIVE:
+            raise ValidationException(
+                message=f"{game.title} is currently inactive or disabled by Casino Manager."
+            )
+
+    @classmethod
+    def validate_game_bet(cls, slug: str, bet_amount) -> None:
         game = Game.objects.filter(slug=slug).first()
         if not game:
             return
 
         if not game.is_active or game.status != Game.Status.ACTIVE:
             raise ValidationException(
-                message=f"{game.title} is currently inactive or under maintenance."
+                message=f"{game.title} is currently inactive or disabled by Casino Manager."
             )
 
         amount = Decimal(str(bet_amount))

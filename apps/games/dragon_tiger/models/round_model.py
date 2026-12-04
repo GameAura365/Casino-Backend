@@ -12,6 +12,7 @@ from ..constants import (
     DragonTigerSelection,
     DEFAULT_BETTING_SECONDS,
     DEAL_NOW_COUNTDOWN_SECONDS,
+    MANAGER_DECLARE_WINDOW_SECONDS,
     GAME_TIMER_SECONDS,
     DECLARATION_LOCKOUT_SECONDS,
 )
@@ -150,16 +151,22 @@ class DragonTigerRound(BaseModel):
 
     def get_timer_state(self, now=None) -> dict:
         """
-        Compute authoritative server-side timer and declaration window state.
-        Declaration is allowed ONLY after the 2s Deal Now countdown finishes and
-        while game_remaining_seconds > DECLARATION_LOCKOUT_SECONDS (2s).
+        Compute authoritative server-side timer and declaration window state:
+        - User Game Room runs 20 seconds from deal_now_started_at.
+        - After a 2-second start delay (deal_now_duration_seconds), round becomes
+          visible in Casino Manager Panel and opens for a 15-second declaration window
+          (elapsed 2s .. 17s; declaration_deadline = deal_now_started_at + 17s).
+        - After 17s (final 3 seconds), declaration is locked until settlement at 20s.
         """
         now = now or timezone.now()
         if self.status == DragonTigerRoundStatus.COMPLETED:
             return {
                 'phase': 'completed',
+                'visible_in_manager': True,
                 'deal_now_remaining_seconds': 0,
+                'user_remaining_seconds': 0,
                 'game_remaining_seconds': 0,
+                'manager_remaining_seconds': 0,
                 'can_declare_result': False,
                 'declaration_remaining_seconds': 0,
                 'declaration_status': 'DECLARED' if self.declared_result else 'CLOSED',
@@ -167,43 +174,48 @@ class DragonTigerRound(BaseModel):
         if self.status == DragonTigerRoundStatus.CANCELLED:
             return {
                 'phase': 'cancelled',
+                'visible_in_manager': False,
                 'deal_now_remaining_seconds': 0,
+                'user_remaining_seconds': 0,
                 'game_remaining_seconds': 0,
+                'manager_remaining_seconds': 0,
                 'can_declare_result': False,
                 'declaration_remaining_seconds': 0,
                 'declaration_status': 'CLOSED',
             }
 
         if self.deal_now_started_at is not None:
-            deal_end = self.deal_now_started_at + timedelta(seconds=self.deal_now_duration_seconds)
+            delay_secs = self.deal_now_duration_seconds or DEAL_NOW_COUNTDOWN_SECONDS
+            user_total_secs = self.game_duration_seconds or GAME_TIMER_SECONDS
+            deal_end = self.deal_now_started_at + timedelta(seconds=delay_secs)
+            user_end = self.deal_now_started_at + timedelta(seconds=user_total_secs)
+            decl_end = self.declaration_deadline or (deal_end + timedelta(seconds=MANAGER_DECLARE_WINDOW_SECONDS))
+
+            user_rem = min(user_total_secs, max(0, math.ceil((user_end - now).total_seconds())))
+
             if now < deal_end:
-                deal_rem = min(
-                    self.deal_now_duration_seconds,
-                    max(1, math.ceil((deal_end - now).total_seconds())),
-                )
+                deal_rem = min(delay_secs, max(1, math.ceil((deal_end - now).total_seconds())))
                 return {
                     'phase': 'deal_countdown',
+                    'visible_in_manager': False,
                     'deal_now_remaining_seconds': deal_rem,
-                    'game_remaining_seconds': self.game_duration_seconds,
+                    'user_remaining_seconds': user_rem,
+                    'game_remaining_seconds': user_rem,
+                    'manager_remaining_seconds': MANAGER_DECLARE_WINDOW_SECONDS,
                     'can_declare_result': False,
-                    'declaration_remaining_seconds': max(0, self.game_duration_seconds - DECLARATION_LOCKOUT_SECONDS),
+                    'declaration_remaining_seconds': MANAGER_DECLARE_WINDOW_SECONDS,
                     'declaration_status': 'WAITING',
                 }
 
-            effective_game_start = self.game_started_at or deal_end
-            game_end = effective_game_start + timedelta(seconds=self.game_duration_seconds)
-            game_rem = min(
-                self.game_duration_seconds,
-                max(0, math.ceil((game_end - now).total_seconds())),
-            )
-            within_deadline = (
-                self.declaration_deadline is None or now <= self.declaration_deadline
+            mgr_rem = min(
+                MANAGER_DECLARE_WINDOW_SECONDS,
+                max(0, math.ceil((decl_end - now).total_seconds())),
             )
             can_declare = (
                 not self.declared_result
                 and not self.declaration_locked
-                and game_rem > DECLARATION_LOCKOUT_SECONDS
-                and within_deadline
+                and mgr_rem > 0
+                and now <= decl_end
             )
             decl_status = (
                 'DECLARED'
@@ -212,19 +224,25 @@ class DragonTigerRound(BaseModel):
             )
             return {
                 'phase': 'game_timer',
+                'visible_in_manager': True,
                 'deal_now_remaining_seconds': 0,
-                'game_remaining_seconds': game_rem,
+                'user_remaining_seconds': user_rem,
+                'game_remaining_seconds': user_rem,
+                'manager_remaining_seconds': mgr_rem,
                 'can_declare_result': can_declare,
-                'declaration_remaining_seconds': max(0, game_rem - DECLARATION_LOCKOUT_SECONDS),
+                'declaration_remaining_seconds': mgr_rem,
                 'declaration_status': decl_status,
             }
 
         return {
             'phase': 'betting',
+            'visible_in_manager': False,
             'deal_now_remaining_seconds': 0,
+            'user_remaining_seconds': self.game_duration_seconds,
             'game_remaining_seconds': self.game_duration_seconds,
+            'manager_remaining_seconds': MANAGER_DECLARE_WINDOW_SECONDS,
             'can_declare_result': False,
-            'declaration_remaining_seconds': max(0, self.game_duration_seconds - DECLARATION_LOCKOUT_SECONDS),
+            'declaration_remaining_seconds': MANAGER_DECLARE_WINDOW_SECONDS,
             'declaration_status': 'WAITING',
         }
 

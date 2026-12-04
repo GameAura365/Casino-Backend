@@ -9,7 +9,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsAdminRole
+from apps.accounts.permissions import IsAdminRole, IsAdminOrManagerRole
 from apps.wallets.services import InsufficientBalanceException
 
 from .exceptions import RoomException
@@ -318,9 +318,9 @@ class RoomStartView(APIView):
 class AdminGameRoomListCreateView(APIView):
     """
     1. Admin creates multiple rooms for each game.
-    View all rooms with pagination and filters.
+    View all rooms with pagination and filters (accessible to Admin and Casino Manager).
     """
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         rooms = AdminGameRoomService.list_game_rooms(filters=request.query_params)
@@ -371,9 +371,9 @@ class AdminGameRoomListCreateView(APIView):
 class AdminGameRoomDetailView(APIView):
     """
     Select room and update configurations.
-    9. Update room configurations.
+    9. Update room configurations (accessible to Admin and Casino Manager).
     """
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request, room_id_or_code):
         try:
@@ -429,9 +429,9 @@ class AdminGameRoomDetailView(APIView):
 
 class AdminGameRoomToggleStatusView(APIView):
     """
-    8. Activate or deactivate rooms.
+    8. Activate or deactivate rooms (accessible to Admin and Casino Manager).
     """
-    permission_classes = [IsAdminRole]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, room_id_or_code):
         serializer = AdminGameRoomToggleStatusSerializer(data=request.data)
@@ -534,6 +534,7 @@ class PublicGameRoomListView(APIView):
         filters = dict(request.query_params)
         filters['is_active'] = True
         filters['status'] = 'ACTIVE'
+        filters['active_games_only'] = True
         rooms = AdminGameRoomService.list_game_rooms(filters=filters)
         paginator = StandardResultsSetPagination()
         page = paginator.paginate_queryset(rooms, request)
@@ -1065,7 +1066,7 @@ class PublicScheduledRoomListView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request):
-        rooms = AdminMatchRoomService.list_matches()
+        rooms = AdminMatchRoomService.list_matches(active_only_games=True)
         data = [AdminMatchRoomService.format_match_dto(r) for r in rooms]
         return standard_response(
             success=True,
@@ -1090,6 +1091,14 @@ class PublicScheduledRoomOpenCheckView(APIView):
                 success=False,
                 message="Scheduled room not found.",
                 status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not room.is_active or room.status != GameRoom.Status.ACTIVE or not room.game.is_active or room.game.status != 'ACTIVE':
+            return standard_response(
+                success=False,
+                message=f"'{room.game.title}' or room '{room.name}' is currently disabled by the Casino Manager.",
+                data={"can_open": False, "room": AdminMatchRoomService.format_match_dto(room)},
+                status_code=status.HTTP_403_FORBIDDEN,
             )
 
         is_open, scheduled_dt, msg = AdminMatchRoomService.check_room_open_time(room)

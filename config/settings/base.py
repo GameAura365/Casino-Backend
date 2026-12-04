@@ -79,6 +79,7 @@ LOCAL_APPS = [
     'apps.games.dragon_tiger',
     'apps.games.andhra_bhar',
     'apps.games.lucky_7',
+    'apps.games.matka',
     'apps.games.teenpatti',
     'apps.games.rummy',
     'apps.matches',

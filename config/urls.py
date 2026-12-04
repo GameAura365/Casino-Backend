@@ -119,6 +119,12 @@ from apps.games.views.admin_casino_views import (
     AdminCasinoTransactionListView,
     AdminCasinoAnalyticsView,
     AdminCasinoLiveStateView,
+    CasinoManagerGameListView,
+    CasinoManagerGameLimitsView,
+    CasinoManagerGameToggleStatusView,
+    CasinoManagerRoomListView,
+    CasinoManagerLiveEnginesView,
+    CasinoManagerLiveEngineDeclareView,
 )
 
 
@@ -195,6 +201,11 @@ urlpatterns = [
     path('api/lucky7/', include('apps.games.lucky_7.urls', namespace='direct-lucky7')),
 
     # ========================================================================
+    # Direct Satta Matka Endpoints
+    # ========================================================================
+    path('api/matka/', include('apps.games.matka.urls')),
+
+    # ========================================================================
     # Direct Enterprise Teen Patti Endpoints
     # ========================================================================
     path('api/teenpatti/', include('apps.games.teenpatti.urls', namespace='direct-teenpatti')),
@@ -220,6 +231,12 @@ urlpatterns = [
     # Admin Management Endpoints
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-direct'),
     path('api/casino-manager/login/', CasinoManagerLoginView.as_view(), name='casino-manager-login-direct'),
+    path('api/casino-manager/games/', CasinoManagerGameListView.as_view(), name='casino-manager-games-list'),
+    path('api/casino-manager/games/<str:game_id_or_slug>/limits/', CasinoManagerGameLimitsView.as_view(), name='casino-manager-game-limits'),
+    path('api/casino-manager/games/<str:game_id_or_slug>/toggle-status/', CasinoManagerGameToggleStatusView.as_view(), name='casino-manager-game-toggle-status'),
+    path('api/casino-manager/rooms/', CasinoManagerRoomListView.as_view(), name='casino-manager-rooms-list'),
+    path('api/casino-manager/live-engines/', CasinoManagerLiveEnginesView.as_view(), name='casino-manager-live-engines'),
+    path('api/casino-manager/live-engines/<str:game_slug>/declare/', CasinoManagerLiveEngineDeclareView.as_view(), name='casino-manager-live-engine-declare'),
     path('api/admin/managers/', AdminManagerListCreateView.as_view(), name='admin-managers-list-create'),
     path('api/admin/managers/<str:manager_id>/status/', AdminManagerStatusView.as_view(), name='admin-managers-status'),
     path('api/admin/change-password/', AdminChangePasswordView.as_view(), name='admin-change-password-direct'),

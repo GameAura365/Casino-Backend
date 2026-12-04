@@ -56,6 +56,14 @@ class AdminGameDetailView(APIView):
             payload['min_entry_coins'] = payload['min_bet']
         if 'max_bet' in payload and 'max_entry_coins' not in payload:
             payload['max_entry_coins'] = payload['max_bet']
+        if 'minLimit' in payload and 'min_entry_coins' not in payload:
+            payload['min_entry_coins'] = payload['minLimit']
+        if 'maxLimit' in payload and 'max_entry_coins' not in payload:
+            payload['max_entry_coins'] = payload['maxLimit']
+        if 'status' in payload and isinstance(payload['status'], str):
+            payload['status'] = payload['status'].strip().upper()
+            if 'is_active' not in payload:
+                payload['is_active'] = (payload['status'] == 'ACTIVE')
         serializer = GameUpdateSerializer(game, data=payload, partial=True)
         serializer.is_valid(raise_exception=True)
         game = GameService.update_game(game, serializer.validated_data)

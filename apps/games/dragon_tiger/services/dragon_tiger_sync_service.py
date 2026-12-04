@@ -28,6 +28,7 @@ from apps.games.dragon_tiger.constants import (
     DEAL_NOW_COUNTDOWN_SECONDS,
     DECLARATION_LOCKOUT_SECONDS,
     GAME_TIMER_SECONDS,
+    MANAGER_DECLARE_WINDOW_SECONDS,
     DragonTigerRoundStatus,
     DragonTigerSelection,
 )
@@ -119,15 +120,14 @@ class DragonTigerSyncService:
             deal_end = round_obj.deal_now_started_at + timedelta(seconds=round_obj.deal_now_duration_seconds)
             if now >= deal_end and round_obj.game_started_at is None:
                 round_obj.game_started_at = deal_end
-                round_obj.declaration_deadline = deal_end + timedelta(
-                    seconds=max(0, round_obj.game_duration_seconds - DECLARATION_LOCKOUT_SECONDS)
-                )
+                if round_obj.declaration_deadline is None:
+                    round_obj.declaration_deadline = deal_end + timedelta(seconds=MANAGER_DECLARE_WINDOW_SECONDS)
                 updated_fields.extend(['game_started_at', 'declaration_deadline'])
 
             timer_state = round_obj.get_timer_state(now=now)
             if (
                 timer_state['phase'] == 'game_timer'
-                and timer_state['game_remaining_seconds'] <= DECLARATION_LOCKOUT_SECONDS
+                and timer_state['manager_remaining_seconds'] <= 0
                 and not round_obj.declaration_locked
             ):
                 round_obj.declaration_locked = True
@@ -161,13 +161,16 @@ class DragonTigerSyncService:
             'round_number': round_obj.round_number,
             'status': round_obj.status,
             'phase': timer['phase'],
+            'visible_in_manager': timer['visible_in_manager'],
             'server_timestamp': now.isoformat(),
             'deal_now_started_at': round_obj.deal_now_started_at.isoformat() if round_obj.deal_now_started_at else None,
             'deal_now_duration_seconds': round_obj.deal_now_duration_seconds,
             'deal_now_remaining_seconds': timer['deal_now_remaining_seconds'],
             'game_started_at': round_obj.game_started_at.isoformat() if round_obj.game_started_at else None,
             'game_duration_seconds': round_obj.game_duration_seconds,
+            'user_remaining_seconds': timer['user_remaining_seconds'],
             'game_remaining_seconds': timer['game_remaining_seconds'],
+            'manager_remaining_seconds': timer['manager_remaining_seconds'],
             'betting_remaining_seconds': round_obj.remaining_time,
             'remaining_seconds': (
                 timer['deal_now_remaining_seconds']
@@ -298,7 +301,7 @@ class DragonTigerSyncService:
             return snapshot
 
         deal_end = now + timedelta(seconds=DEAL_NOW_COUNTDOWN_SECONDS)
-        decl_deadline = deal_end + timedelta(seconds=GAME_TIMER_SECONDS - DECLARATION_LOCKOUT_SECONDS)
+        decl_deadline = deal_end + timedelta(seconds=MANAGER_DECLARE_WINDOW_SECONDS)
 
         round_obj.deal_now_started_at = now
         round_obj.deal_now_duration_seconds = DEAL_NOW_COUNTDOWN_SECONDS
@@ -383,18 +386,22 @@ class DragonTigerSyncService:
 
                 cls.broadcast_event(room_id, 'game_timer_updated', snapshot)
 
-                if phase == 'game_timer' and snapshot['game_remaining_seconds'] <= DECLARATION_LOCKOUT_SECONDS and not announced_decl_closed:
+                if phase == 'game_timer' and snapshot['manager_remaining_seconds'] <= 0 and not announced_decl_closed:
                     announced_decl_closed = True
                     cls.broadcast_event(room_id, 'result_declaration_closed', snapshot)
 
-                if phase == 'game_timer' and snapshot['game_remaining_seconds'] <= 0:
-                    from apps.games.dragon_tiger.services.dragon_tiger_settlement_service import (
-                        DragonTigerSettlementService,
-                    )
-                    try:
-                        DragonTigerSettlementService.settle_round(room_id=room_id, round_id=round_id, user=None)
-                    except Exception as exc:
-                        logger.warning("[DT TIMER] Auto-settlement failed for round %s: %s", round_id, exc)
+                if phase == 'game_timer' and snapshot['user_remaining_seconds'] <= 0:
+                    time.sleep(0.5)
+                    close_old_connections()
+                    latest = DragonTigerRoundRepository.get_by_id(round_id)
+                    if latest and latest.status != DragonTigerRoundStatus.COMPLETED:
+                        from apps.games.dragon_tiger.services.dragon_tiger_settlement_service import (
+                            DragonTigerSettlementService,
+                        )
+                        try:
+                            DragonTigerSettlementService.settle_round(room_id=room_id, round_id=round_id, user=None)
+                        except Exception as exc:
+                            logger.warning("[DT TIMER] Auto-settlement failed for round %s: %s", round_id, exc)
                     break
         finally:
             close_old_connections()

@@ -920,6 +920,9 @@ class AdminGameRoomService:
             elif str(is_active).lower() in ['false', '0']:
                 qs = qs.filter(is_active=False)
 
+        if filters.get('active_games_only'):
+            qs = qs.filter(game__is_active=True, game__status='ACTIVE')
+
         min_entry = filters.get('min_entry')
         if min_entry:
             qs = qs.filter(min_entry_coins__gte=Decimal(str(min_entry)))
@@ -1294,6 +1297,11 @@ class UserGameRoomService:
         if not room.is_active or room.status != GameRoom.Status.ACTIVE:
             raise RoomNotWaitingException(f"Room '{room.name}' is inactive or under maintenance.")
 
+        if not room.game.is_active or room.game.status != Game.Status.ACTIVE:
+            raise GameNotPlayableException(
+                f"Game '{room.game.title}' is disabled by the Casino Manager."
+            )
+
         if room.match_status != GameRoom.MatchStatus.WAITING:
             raise RoomNotWaitingException(
                 f"Cannot start room: match is currently {room.get_match_status_display()}."
@@ -1469,18 +1477,185 @@ def ensure_default_games():
         g = Game.objects.filter(models.Q(slug=cfg['slug']) | models.Q(title__iexact=cfg['title'])).first()
         if not g:
             Game.objects.create(**cfg)
-        else:
-            updated = False
-            if not g.is_active or g.status != Game.Status.ACTIVE:
-                g.is_active = True
-                g.status = Game.Status.ACTIVE
-                updated = True
-            if g.min_entry_coins > Decimal('10.00') or g.max_entry_coins < Decimal('50000.00'):
-                g.min_entry_coins = Decimal('1.00')
-                g.max_entry_coins = Decimal('1000000.00')
-                updated = True
-            if updated:
-                g.save()
+        # Existing games are intentionally never overwritten here. Coin limits and
+        # enabled/disabled state are owned by the Casino Manager, so a read-side
+        # helper must not silently revert those decisions.
+
+
+class ManagerGameControlService:
+    """
+    Casino Manager control over games and Admin-created rooms.
+
+    The manager game list is a merged view:
+      * one row per platform Game (global enable/disable + global coin bounds)
+      * one row per Admin-created GameRoom (room-specific limits + disable)
+
+    Changes made here are the same records the User Portal reads, so disabling a
+    row or changing limits is immediately reflected on the user side.
+    """
+
+    CARD_GAME_TYPES = {
+        Game.GameType.TEEN_PATTI,
+        Game.GameType.RUMMY,
+        Game.GameType.POKER,
+    }
+
+    @classmethod
+    def _category(cls, game: Game) -> str:
+        return 'Card Games' if game.game_type in cls.CARD_GAME_TYPES else 'Live Casino'
+
+    @classmethod
+    def _is_game_enabled(cls, game: Game) -> bool:
+        return bool(game.is_active and game.status == Game.Status.ACTIVE)
+
+    @classmethod
+    def _format_game_row(cls, game: Game, room_count: int) -> dict:
+        enabled = cls._is_game_enabled(game)
+        return {
+            'id': f'game-{game.id}',
+            'scope': 'game',
+            'gameId': game.id,
+            'gameTitle': game.title,
+            'roomId': None,
+            'roomCode': None,
+            'title': game.title,
+            'provider': 'Mac88',
+            'category': cls._category(game),
+            'minLimit': float(game.min_entry_coins),
+            'maxLimit': float(game.max_entry_coins),
+            'status': 'Active' if enabled else 'Inactive',
+            'isEnabled': enabled,
+            'isGameEnabled': enabled,
+            'roomCount': room_count,
+            'createdAt': game.created_at.isoformat(),
+        }
+
+    @classmethod
+    def _format_room_row(cls, room: GameRoom) -> dict:
+        game = room.game
+        enabled = bool(room.is_active and room.status == GameRoom.Status.ACTIVE)
+        return {
+            'id': f'room-{room.id}',
+            'scope': 'room',
+            'gameId': game.id if game else None,
+            'gameTitle': game.title if game else 'Casino Room',
+            'roomId': room.id,
+            'roomCode': room.room_code,
+            'title': room.name,
+            'provider': 'Mac88',
+            'category': cls._category(game) if game else 'Live Casino',
+            'minLimit': float(room.min_entry_coins),
+            'maxLimit': float(room.max_entry_coins),
+            'status': 'Active' if enabled else 'Inactive',
+            'isEnabled': enabled,
+            'isGameEnabled': cls._is_game_enabled(game) if game else False,
+            'roomCount': 0,
+            'createdAt': room.created_at.isoformat(),
+        }
+
+    @classmethod
+    def list_manager_games(cls) -> list:
+        ensure_default_games()
+        rows = []
+        for game in Game.objects.all().order_by('title'):
+            rooms = [
+                room
+                for room in game.game_rooms.all().order_by('-created_at')
+                if not (room.custom_rules or {}).get('deleted_by_admin')
+            ]
+            rows.append(cls._format_game_row(game, len(rooms)))
+            rows.extend(cls._format_room_row(room) for room in rooms)
+        return rows
+
+    @classmethod
+    def _resolve_target(cls, game_key: str):
+        key = str(game_key or '').strip()
+        if key.startswith('room-'):
+            room_id = key[5:]
+            if not room_id.isdigit():
+                raise ValidationError({'room': 'Invalid room identifier.'})
+            try:
+                room = GameRoom.objects.select_related('game').get(id=int(room_id))
+            except GameRoom.DoesNotExist:
+                raise ValidationError({'room': 'Room not found.'})
+            return 'room', room
+
+        if key.startswith('game-'):
+            game_id = key[5:]
+            if not game_id.isdigit():
+                raise ValidationError({'game': 'Invalid game identifier.'})
+            try:
+                game = Game.objects.get(id=int(game_id))
+            except Game.DoesNotExist:
+                raise ValidationError({'game': 'Game not found.'})
+            return 'game', game
+
+        raise ValidationError({'id': 'Expected a row id like "game-1" or "room-12".'})
+
+    @staticmethod
+    def _parse_limits(min_limit, max_limit):
+        try:
+            minimum = Decimal(str(min_limit).strip())
+            maximum = Decimal(str(max_limit).strip())
+        except Exception:
+            raise ValidationError({'limits': 'Coin limits must be numeric values.'})
+
+        if minimum <= Decimal('0.00'):
+            raise ValidationError({'minLimit': 'Minimum coin limit must be greater than zero.'})
+        if maximum < minimum:
+            raise ValidationError({'maxLimit': 'Maximum coin limit must be greater than or equal to the minimum.'})
+        return minimum, maximum
+
+    @classmethod
+    @transaction.atomic
+    def set_limits(cls, game_key: str, min_limit, max_limit) -> dict:
+        minimum, maximum = cls._parse_limits(min_limit, max_limit)
+        scope, target = cls._resolve_target(game_key)
+
+        if scope == 'game':
+            target.min_entry_coins = minimum
+            target.max_entry_coins = maximum
+            target.save(update_fields=['min_entry_coins', 'max_entry_coins', 'updated_at'])
+
+            # Keep every room inside the manager's global bounds so the User
+            # Portal immediately shows limits that respect the manager setting.
+            for room in target.game_rooms.all():
+                room_min = max(room.min_entry_coins, minimum)
+                room_max = min(room.max_entry_coins, maximum)
+                if room_min > room_max:
+                    room_min, room_max = minimum, maximum
+                room.min_entry_coins = room_min
+                room.max_entry_coins = room_max
+                room.entry_fee_coins = room_min
+                room.save(update_fields=[
+                    'min_entry_coins', 'max_entry_coins', 'entry_fee_coins', 'updated_at'
+                ])
+            return cls._format_game_row(target, target.game_rooms.count())
+
+        target.min_entry_coins = minimum
+        target.max_entry_coins = maximum
+        target.entry_fee_coins = minimum
+        target.save(update_fields=[
+            'min_entry_coins', 'max_entry_coins', 'entry_fee_coins', 'updated_at'
+        ])
+        return cls._format_room_row(target)
+
+    @classmethod
+    @transaction.atomic
+    def set_status(cls, game_key: str, enabled: bool) -> dict:
+        enabled = bool(enabled)
+        scope, target = cls._resolve_target(game_key)
+
+        if scope == 'game':
+            target.is_active = enabled
+            target.status = Game.Status.ACTIVE if enabled else Game.Status.INACTIVE
+            target.save(update_fields=['is_active', 'status', 'updated_at'])
+            return cls._format_game_row(target, target.game_rooms.count())
+
+        target.is_active = enabled
+        target.status = GameRoom.Status.ACTIVE if enabled else GameRoom.Status.INACTIVE
+        target.save(update_fields=['is_active', 'status', 'updated_at'])
+        return cls._format_room_row(target)
 
 
 class AdminMatchRoomService:
@@ -1596,6 +1771,11 @@ class AdminMatchRoomService:
             "minCoins": float(room.min_entry_coins),
             "maxCoins": float(room.max_entry_coins),
             "status": status_val,
+            "gameEnabled": bool(
+                room.game
+                and room.game.is_active
+                and room.game.status == Game.Status.ACTIVE
+            ),
             "createdAt": room.created_at.isoformat(),
         }
 
@@ -1607,12 +1787,26 @@ class AdminMatchRoomService:
         game_title = data.get("gameTitle") or data.get("game") or "Teen Patti"
         game = cls.resolve_game(game_title)
 
+        # A game disabled by the Casino Manager cannot accept new Admin rooms.
+        if not game.is_active or game.status != Game.Status.ACTIVE:
+            raise ValueError(
+                f"Game '{game.title}' is disabled by the Casino Manager and cannot accept new rooms."
+            )
+
         min_coins = Decimal(str(data.get("minCoins") or data.get("min_entry_coins") or "100.00"))
         max_coins = Decimal(str(data.get("maxCoins") or data.get("max_entry_coins") or "10000.00"))
         if min_coins <= Decimal('0.00'):
             min_coins = Decimal('100.00')
         if max_coins < min_coins:
             max_coins = min_coins * 10
+
+        # Respect the manager's global game bounds when Admin creates a room.
+        game_min = game.min_entry_coins
+        game_max = game.max_entry_coins
+        min_coins = max(min_coins, game_min)
+        max_coins = min(max_coins, game_max)
+        if max_coins < min_coins:
+            min_coins, max_coins = game_min, game_max
 
         is_card_game = game.title in ['Teen Patti', 'Rummy']
         seating_capacity = int(data.get("seatingCapacity") or data.get("max_players") or (6 if is_card_game else 100))
@@ -1674,9 +1868,11 @@ class AdminMatchRoomService:
         return room
 
     @classmethod
-    def list_matches(cls, search: str = "", game_filter: str = ""):
+    def list_matches(cls, search: str = "", game_filter: str = "", active_only_games: bool = False):
         ensure_default_games()
         qs = GameRoom.objects.filter(is_active=True).select_related('game', 'bot_config', 'created_by').order_by('-created_at')
+        if active_only_games:
+            qs = qs.filter(status=GameRoom.Status.ACTIVE, game__is_active=True, game__status='ACTIVE')
         if search:
             qs = qs.filter(
                 models.Q(name__icontains=search) |
@@ -1722,9 +1918,12 @@ class AdminMatchRoomService:
     @classmethod
     def delete_room(cls, room_identifier):
         room = cls.resolve_room(room_identifier)
+        custom_rules = room.custom_rules or {}
+        custom_rules['deleted_by_admin'] = True
+        room.custom_rules = custom_rules
         room.is_active = False
         room.status = GameRoom.Status.INACTIVE
-        room.save(update_fields=['is_active', 'status', 'updated_at'])
+        room.save(update_fields=['custom_rules', 'is_active', 'status', 'updated_at'])
         return room
 
 
@@ -1857,7 +2056,12 @@ class HeroBannerService:
 
         rooms = (
             GameRoom.objects
-            .filter(is_active=True)
+            .filter(
+                is_active=True,
+                status=GameRoom.Status.ACTIVE,
+                game__is_active=True,
+                game__status=Game.Status.ACTIVE,
+            )
             .select_related('game')
             .order_by('-created_at')[:8]
         )
