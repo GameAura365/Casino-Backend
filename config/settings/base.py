@@ -226,8 +226,8 @@ REST_FRAMEWORK = {
         'rest_framework.throttling.ScopedRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '500/day',
-        'user': '2000/day',
+        'anon': '100000/day',
+        'user': '200000/day',
         'wallet_balance': '120/minute',
         'login': '30/minute',
         'user_login': '30/minute',
