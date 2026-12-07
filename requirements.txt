@@ -19,6 +19,10 @@ cryptography>=43.0.0
 # Rate Limiting & Throttling
 django-ratelimit>=4.1.0
 
+# WSGI server with fixed worker threads (keeps MySQL connections reused so
+# Hostinger's per-hour connection cap is not exhausted by polling requests)
+waitress>=3.0
+
 # Filtering and API Extensions
 django-filter>=24.3
 

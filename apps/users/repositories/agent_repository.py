@@ -20,7 +20,15 @@ class AgentRepository:
 
     @staticmethod
     def get_profile(agent_user: User) -> Optional[AgentProfile]:
-        return AgentProfile.objects.filter(user=agent_user).first()
+        return AgentProfile.objects.filter(user=agent_user).select_related('user').first()
+
+    @staticmethod
+    def get_by_user(agent_user: User) -> Optional[AgentProfile]:
+        return AgentProfile.objects.filter(user=agent_user).select_related('user').first()
+
+    @staticmethod
+    def get_all_active() -> QuerySet[AgentProfile]:
+        return AgentProfile.objects.filter(is_active=True, user__is_active=True).select_related('user').order_by('-created_at')
 
     @staticmethod
     def filter_agents(search: str = None, status: str = None) -> QuerySet[User]:

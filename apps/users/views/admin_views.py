@@ -91,7 +91,11 @@ class AdminAgentDetailUpdateView(APIView):
 
     def get(self, request, agent_id):
         agent = AgentRepository.get_by_id(agent_id)
-        return standard_response(data=AgentProfileSerializer(agent).data, message="Agent details retrieved")
+        profile = AgentRepository.get_by_user(agent) if agent else None
+        if not profile:
+            from core.exceptions import EntityNotFoundException
+            raise EntityNotFoundException(message=f"Agent with id '{agent_id}' not found.")
+        return standard_response(data=AgentProfileSerializer(profile).data, message="Agent details retrieved")
 
     def put(self, request, agent_id):
         agent = AgentService.update_agent(admin_user=request.user, agent_id=agent_id, validated_data=request.data)

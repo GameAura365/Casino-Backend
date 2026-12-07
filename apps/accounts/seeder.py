@@ -79,7 +79,7 @@ def seed_essential_accounts(verbosity=1):
 
             Wallet.objects.get_or_create(user=admin_user)
             if verbosity > 0:
-                print(f"✅ Admin account ready: {admin_user.username}")
+                print(f"[OK] Admin account ready: {admin_user.username}")
     except Exception as exc:
         logger.warning(f"Failed to seed admin: {exc}")
 
@@ -156,7 +156,7 @@ def seed_essential_accounts(verbosity=1):
                         w.save(update_fields=['available_coins'])
 
                 if verbosity > 0:
-                    print(f"✅ Agent account ready: {agent_user.username} | Phone: {agent_user.phone}")
+                    print(f"[OK] Agent account ready: {agent_user.username} | Phone: {agent_user.phone}")
         except Exception as exc:
             logger.warning(f"Failed to seed agent {ag['username']}: {exc}")
 
@@ -259,6 +259,6 @@ def seed_essential_accounts(verbosity=1):
                         w.save(update_fields=['available_coins'])
 
                 if verbosity > 0:
-                    print(f"✅ Player account ready: {player.username} | Phone: {player.phone}")
+                    print(f"[OK] Player account ready: {player.username} | Phone: {player.phone}")
         except Exception as exc:
             logger.warning(f"Failed to seed user {usr['username']}: {exc}")

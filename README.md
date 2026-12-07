@@ -132,10 +132,21 @@ python manage.py createagent --username agent_master --email agent@example.com -
 
 ### 7. Run the Server
 ```bash
-# Daphne ASGI Server (Supports both HTTP & WebSockets):
+# Recommended with a remote/shared MySQL (Hostinger):
+# waitress reuses a fixed pool of threads, so Django's persistent database
+# connections (CONN_MAX_AGE) are actually reused. `runserver` opens a new
+# MySQL connection per request and can exhaust the host's
+# max_connections_per_hour (500) within minutes.
+python serve.py
+
+# Wait for an exhausted hourly connection quota to reset, then start automatically:
+# (PowerShell example)
+$env:GAMING_SERVE_WAIT_DB='1'; python serve.py
+
+# Daphne ASGI Server (supports HTTP & WebSockets):
 daphne -b 127.0.0.1 -p 8000 config.asgi:application
 
-# Or standard Django runserver:
+# Django development server (local DB only; not for shared/remote MySQL):
 python manage.py runserver 8000
 ```
 

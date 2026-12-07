@@ -18,9 +18,51 @@ class MatkaUserMarketListView(APIView):
 
     def get(self, request):
         ensure_default_seed()
-        markets = MatkaMarket.objects.filter(is_active=True).order_by('-created_at')
-        data = [MatkaService.serialize_market_for_user(m) for m in markets]
+        show_all = str(request.query_params.get('all', '')).strip().lower() in ('1', 'true', 'yes')
+        if show_all:
+            markets = MatkaMarket.objects.filter(is_active=True).order_by('-created_at')
+            data = [MatkaService.serialize_market_for_user(m) for m in markets]
+        else:
+            featured = MatkaService.get_today_featured_market()
+            data = [MatkaService.serialize_market_for_user(featured)]
         return standard_response(data={'markets': data}, message='Matka markets retrieved successfully.')
+
+
+class MatkaFeaturedMarketView(APIView):
+    """GET /api/matka/featured/?days=7"""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        try:
+            days = int(request.query_params.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+        payload = MatkaService.get_featured_market_payload(days=days)
+        return standard_response(data=payload, message='Featured Matka market retrieved successfully.')
+
+
+class MatkaTodayResultView(APIView):
+    """GET /api/matka/markets/<market_id>/today-result/"""
+    permission_classes = [AllowAny]
+
+    def get(self, request, market_id: str):
+        ensure_default_seed()
+        result = MatkaService.get_today_result_for_user(market_id)
+        return standard_response(data={'result': result}, message='Today Matka result retrieved successfully.')
+
+
+class MatkaMarketHistoryView(APIView):
+    """GET /api/matka/markets/<market_id>/history/?days=7"""
+    permission_classes = [AllowAny]
+
+    def get(self, request, market_id: str):
+        ensure_default_seed()
+        try:
+            days = int(request.query_params.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+        history = MatkaService.get_market_history_for_user(market_id, days=days)
+        return standard_response(data={'history': history}, message='Matka market history retrieved successfully.')
 
 
 class MatkaResultListView(APIView):
@@ -90,9 +132,17 @@ class MatkaAdminMarketListCreateView(APIView):
 
     def get(self, request):
         ensure_default_seed()
-        markets = MatkaMarket.objects.all().order_by('-created_at')
-        data = [MatkaService.serialize_market_for_admin(m) for m in markets]
-        return standard_response(data={'markets': data}, message='Admin Matka markets retrieved.')
+        featured_id = MatkaService.get_today_featured_market_id()
+        featured_only = str(request.query_params.get('featured_only', '')).strip().lower() in ('1', 'true', 'yes')
+        markets = list(MatkaMarket.objects.all().order_by('-created_at'))
+        if featured_only:
+            markets = [m for m in markets if m.market_id == featured_id]
+        data = [MatkaService.serialize_market_for_admin(m, featured_market_id=featured_id) for m in markets]
+        data.sort(key=lambda item: 0 if item.get('isFeaturedToday') else 1)
+        return standard_response(
+            data={'markets': data, 'featuredMarketId': featured_id},
+            message='Admin Matka markets retrieved.',
+        )
 
     def post(self, request):
         market = MatkaService.create_market(request.data)
@@ -100,6 +150,31 @@ class MatkaAdminMarketListCreateView(APIView):
             data={'market': MatkaService.serialize_market_for_admin(market)},
             message=f"Matka market '{market.name}' created successfully.",
             status_code=status.HTTP_201_CREATED,
+        )
+
+
+class MatkaAdminMarketDetailView(APIView):
+    """GET / PATCH / PUT /api/matka/admin/markets/<market_id>/"""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request, market_id: str):
+        market = MatkaService.resolve_market(market_id)
+        return standard_response(
+            data={'market': MatkaService.serialize_market_for_admin(market)},
+            message='Admin Matka market retrieved.',
+        )
+
+    def patch(self, request, market_id: str):
+        return self._update(request, market_id)
+
+    def put(self, request, market_id: str):
+        return self._update(request, market_id)
+
+    def _update(self, request, market_id: str):
+        market = MatkaService.update_market(market_id, request.data)
+        return standard_response(
+            data={'market': MatkaService.serialize_market_for_admin(market)},
+            message=f"Market '{market.name}' updated successfully.",
         )
 
 

@@ -135,3 +135,68 @@ class MatkaEndToEndTests(TestCase):
         self.assertEqual(chart_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(chart_resp.data['data']['results'][0]['jodi'], '15')
 
+    def test_featured_market_today_result_redaction_and_7_day_history(self):
+        from datetime import datetime
+        from apps.games.matka.services import IST_TZ, MatkaService, ensure_default_seed
+
+        ensure_default_seed()
+
+        # Public featured endpoint returns today's featured market + history
+        feat_resp = self.client.get('/api/matka/featured/?days=7')
+        self.assertEqual(feat_resp.status_code, status.HTTP_200_OK)
+        feat_data = feat_resp.data['data']
+        market_id = feat_data['market']['id']
+        self.assertIn('name', feat_data['market'])
+        self.assertIn('openTime', feat_data['market'])
+        self.assertIn('closeTime', feat_data['market'])
+        self.assertGreaterEqual(len(feat_data['history']), 6)
+
+        # History is ordered newest first
+        dates = [row['date'] for row in feat_data['history']]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
+        # Today-result and history endpoints succeed cleanly for featured market
+        today_resp = self.client.get(f'/api/matka/markets/{market_id}/today-result/')
+        self.assertEqual(today_resp.status_code, status.HTTP_200_OK)
+        self.assertIn('date', today_resp.data['data']['result'])
+
+        hist_resp = self.client.get(f'/api/matka/markets/{market_id}/history/?days=7')
+        self.assertEqual(hist_resp.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(hist_resp.data['data']['history']), 6)
+
+        # Admin declares open_only on sridevi-friday then tests BEFORE_OPEN / OPEN_REVEALED / CLOSED redaction
+        self.client.force_authenticate(user=self.admin)
+        open_decl = self.client.post(
+            '/api/matka/admin/declare-result/',
+            {'marketId': 'sridevi-friday', 'openPana': '258', 'stage': 'open_only', 'date': '2026-12-04'},
+            format='json',
+        )
+        self.assertEqual(open_decl.status_code, status.HTTP_200_OK)
+        self.assertEqual(open_decl.data['data']['derivedResult'], '258 - 5* - ***')
+
+        before_open_dt = datetime(2026, 12, 4, 10, 0, tzinfo=IST_TZ)
+        open_revealed_dt = datetime(2026, 12, 4, 17, 15, tzinfo=IST_TZ)
+        closed_dt = datetime(2026, 12, 4, 19, 0, tzinfo=IST_TZ)
+
+        before_res = MatkaService.get_today_result_for_user('sridevi-friday', now_override=before_open_dt)
+        self.assertEqual(before_res, {'date': '2026-12-04'})
+
+        live_res = MatkaService.get_today_result_for_user('sridevi-friday', now_override=open_revealed_dt)
+        self.assertEqual(live_res, {'date': '2026-12-04', 'openPanna': '258'})
+
+        # Admin declares close_only -> upserts same date row cleanly with openPanna 258 + jodi 55 + closePanna 456
+        close_decl = self.client.post(
+            '/api/matka/admin/declare-result/',
+            {'marketId': 'sridevi-friday', 'closePana': '456', 'stage': 'close_only', 'date': '2026-12-04'},
+            format='json',
+        )
+        self.assertEqual(close_decl.status_code, status.HTTP_200_OK)
+        self.assertEqual(close_decl.data['data']['derivedResult'], '258 - 55 - 456')
+
+        closed_res = MatkaService.get_today_result_for_user('sridevi-friday', now_override=closed_dt)
+        self.assertEqual(
+            closed_res,
+            {'date': '2026-12-04', 'openPanna': '258', 'jodi': '55', 'closePanna': '456'},
+        )
+
+

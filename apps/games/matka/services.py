@@ -8,12 +8,16 @@ Satta Matka Business Logic & Settlement Engine:
 """
 import re
 import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
+
+IST_TZ = ZoneInfo('Asia/Kolkata')
 
 from apps.agents.commission_service import AgentCommissionService
 from apps.games.matka.models import (
@@ -175,6 +179,74 @@ DEFAULT_RATES = [
     },
 ]
 
+FEATURED_WEEKDAY_MARKETS = [
+    {
+        'weekday': 0,  # Sunday (JS getDay() == 0)
+        'market_id': 'sunday-bazar',
+        'name': 'Sunday Star Bazar',
+        'open_time': '11:30',
+        'close_time': '17:30',
+        'cutoff_minutes': 10,
+        'days_active': [0],
+    },
+    {
+        'weekday': 1,  # Monday
+        'market_id': 'kalyan-monday',
+        'name': 'Kalyan Morning',
+        'open_time': '11:00',
+        'close_time': '16:00',
+        'cutoff_minutes': 10,
+        'days_active': [1],
+    },
+    {
+        'weekday': 2,  # Tuesday
+        'market_id': 'milan-tuesday',
+        'name': 'Milan Day',
+        'open_time': '15:00',
+        'close_time': '17:30',
+        'cutoff_minutes': 10,
+        'days_active': [2],
+    },
+    {
+        'weekday': 3,  # Wednesday
+        'market_id': 'rajdhani-wednesday',
+        'name': 'Rajdhani Day',
+        'open_time': '15:15',
+        'close_time': '17:45',
+        'cutoff_minutes': 10,
+        'days_active': [3],
+    },
+    {
+        'weekday': 4,  # Thursday
+        'market_id': 'time-thursday',
+        'name': 'Time Bazar',
+        'open_time': '13:00',
+        'close_time': '15:30',
+        'cutoff_minutes': 10,
+        'days_active': [4],
+    },
+    {
+        'weekday': 5,  # Friday
+        'market_id': 'sridevi-friday',
+        'name': 'Sridevi Day',
+        'open_time': '11:35',
+        'close_time': '18:30',
+        'cutoff_minutes': 10,
+        'days_active': [5],
+    },
+    {
+        'weekday': 6,  # Saturday
+        'market_id': 'madhur-saturday',
+        'name': 'Madhur Day',
+        'open_time': '13:30',
+        'close_time': '16:30',
+        'cutoff_minutes': 10,
+        'days_active': [6],
+    },
+]
+FEATURED_BY_WEEKDAY = {item['weekday']: item for item in FEATURED_WEEKDAY_MARKETS}
+FEATURED_MARKET_IDS = {item['market_id'] for item in FEATURED_WEEKDAY_MARKETS}
+
 DEFAULT_MARKETS = [
     {
         'market_id': 'kalyan_day',
@@ -226,6 +298,8 @@ DEFAULT_MARKETS = [
     },
 ]
 
+SEEDED_DEFAULT_MARKET_IDS = FEATURED_MARKET_IDS | {m['market_id'] for m in DEFAULT_MARKETS}
+
 RATE_ALIAS_MAP = {
     'single': 'single_digit',
     'jodi': 'jodi_digit',
@@ -249,17 +323,143 @@ def classify_pana(pana: str) -> str:
     return 'SP'
 
 
+def _ist_now(reference: Optional[datetime] = None) -> datetime:
+    base = reference or timezone.now()
+    if timezone.is_naive(base):
+        base = timezone.make_aware(base, timezone.utc)
+    return base.astimezone(IST_TZ)
+
+
+def _js_weekday(dt: datetime) -> int:
+    """Match JS Date.getDay(): 0=Sunday .. 6=Saturday."""
+    return (dt.weekday() + 1) % 7
+
+
+def _parse_hhmm_on_date(time_str: str, base_dt: datetime) -> datetime:
+    try:
+        h_str, m_str = str(time_str or '00:00').split(':')[:2]
+        return base_dt.replace(hour=int(h_str), minute=int(m_str), second=0, microsecond=0)
+    except (ValueError, TypeError):
+        return base_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _generate_seed_panna_pair(market_id: str, date_iso: str) -> Tuple[str, str, str, str, str]:
+    """Generate deterministic ascending 3-digit open/close panna and ank/jodi for initial history."""
+    h = 0
+    for ch in f"{market_id}:{date_iso}":
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+
+    def digit(offset: int) -> int:
+        return (h + offset * 7) % 10
+
+    open_digits = sorted(digit(i) for i in (1, 2, 3))
+    close_digits = sorted(digit(i) for i in (4, 5, 6))
+    open_pana = ''.join(str(d) for d in open_digits)
+    close_pana = ''.join(str(d) for d in close_digits)
+    open_ank = str(sum(open_digits) % 10)
+    close_ank = str(sum(close_digits) % 10)
+    jodi = f"{open_ank}{close_ank}"
+    return open_pana, open_ank, close_pana, close_ank, jodi
+
+
+def _seed_featured_history_for_market(market: MatkaMarket, now_ist: datetime) -> None:
+    """Seed 6 past days (+ open_only for today if already open) only when market has no results."""
+    if MatkaResult.objects.filter(market=market).exists():
+        return
+    today_date = now_ist.date()
+    for offset in range(1, 7):
+        past_date_str = (today_date - timedelta(days=offset)).isoformat()
+        op, oa, cp, ca, jodi = _generate_seed_panna_pair(market.market_id, past_date_str)
+        MatkaResult.objects.create(
+            result_id=f"seed_{market.market_id}_{past_date_str}",
+            market=market,
+            result_date=past_date_str,
+            open_pana=op,
+            open_ank=oa,
+            close_pana=cp,
+            close_ank=ca,
+            jodi=jodi,
+            stage=MatkaResult.Stage.FULL,
+        )
+
+    open_at = _parse_hhmm_on_date(market.open_time, now_ist)
+    close_at = _parse_hhmm_on_date(market.close_time, now_ist)
+    today_str = today_date.isoformat()
+    op, oa, cp, ca, jodi = _generate_seed_panna_pair(market.market_id, today_str)
+    if open_at <= now_ist <= close_at:
+        MatkaResult.objects.create(
+            result_id=f"seed_{market.market_id}_{today_str}",
+            market=market,
+            result_date=today_str,
+            open_pana=op,
+            open_ank=oa,
+            close_pana='',
+            close_ank='',
+            jodi=f"{oa}*",
+            stage=MatkaResult.Stage.OPEN_ONLY,
+        )
+        market.last_open_pana = op
+        market.last_open_ank = oa
+        market.last_close_pana = ''
+        market.last_close_ank = ''
+        market.last_jodi = ''
+        market.last_result_date = today_str
+        market.current_result = f"{op} - {oa}* - ***"
+        market.save()
+    elif now_ist > close_at:
+        MatkaResult.objects.create(
+            result_id=f"seed_{market.market_id}_{today_str}",
+            market=market,
+            result_date=today_str,
+            open_pana=op,
+            open_ank=oa,
+            close_pana=cp,
+            close_ank=ca,
+            jodi=jodi,
+            stage=MatkaResult.Stage.FULL,
+        )
+        market.last_open_pana = op
+        market.last_open_ank = oa
+        market.last_close_pana = cp
+        market.last_close_ank = ca
+        market.last_jodi = jodi
+        market.last_result_date = today_str
+        market.current_result = f"{op} - {jodi} - {cp}"
+        market.save()
+
+
 def ensure_default_seed() -> None:
     if not MatkaRate.objects.exists():
         for r in DEFAULT_RATES:
             MatkaRate.objects.get_or_create(game_type_id=r['game_type_id'], defaults=r)
+
+    now_ist = _ist_now()
+    today_str = now_ist.date().isoformat()
     if not MatkaMarket.objects.exists():
-        today_str = timezone.localdate().isoformat()
         for m in DEFAULT_MARKETS:
             MatkaMarket.objects.get_or_create(
                 market_id=m['market_id'],
                 defaults={**m, 'last_result_date': today_str},
             )
+
+    if MatkaMarket.objects.filter(market_id__in=FEATURED_MARKET_IDS).count() < len(FEATURED_WEEKDAY_MARKETS):
+        for cfg in FEATURED_WEEKDAY_MARKETS:
+            mkt, created = MatkaMarket.objects.get_or_create(
+                market_id=cfg['market_id'],
+                defaults={
+                    'name': cfg['name'],
+                    'open_time': cfg['open_time'],
+                    'close_time': cfg['close_time'],
+                    'status': MatkaMarket.Status.ACTIVE,
+                    'live_status': MatkaMarket.LiveStatus.LIVE_OPEN,
+                    'cutoff_minutes': cfg['cutoff_minutes'],
+                    'current_result': '*** - ** - ***',
+                    'days_active': cfg['days_active'],
+                    'last_result_date': today_str,
+                },
+            )
+            if created or not MatkaResult.objects.filter(market=mkt).exists():
+                _seed_featured_history_for_market(mkt, now_ist)
 
 
 class MatkaService:
@@ -284,7 +484,39 @@ class MatkaService:
         return m
 
     @classmethod
-    def serialize_market_for_admin(cls, market: MatkaMarket) -> Dict[str, Any]:
+    def get_today_featured_market(cls, now_override: Optional[datetime] = None) -> MatkaMarket:
+        ensure_default_seed()
+        now_dt = _ist_now(now_override)
+        today_str = now_dt.date().isoformat()
+        custom = (
+            MatkaMarket.objects.exclude(market_id__in=SEEDED_DEFAULT_MARKET_IDS)
+            .filter(is_active=True)
+            .filter(
+                Q(status__in=[MatkaMarket.Status.ACTIVE, MatkaMarket.Status.SUSPENDED])
+                | Q(last_result_date=today_str)
+            )
+            # Last admin action wins: create, edit, status toggle or result
+            # declaration all bump updated_at, so the single live market card
+            # always reflects the market the admin touched most recently.
+            .order_by('-updated_at', '-created_at', '-id')
+            .first()
+        )
+        if custom is not None:
+            return custom
+        weekday = _js_weekday(now_dt)
+        cfg = FEATURED_BY_WEEKDAY.get(weekday, FEATURED_WEEKDAY_MARKETS[0])
+        return cls.resolve_market(cfg['market_id'])
+
+    @classmethod
+    def get_today_featured_market_id(cls, now_override: Optional[datetime] = None) -> str:
+        return cls.get_today_featured_market(now_override).market_id
+
+    @classmethod
+    def serialize_market_for_admin(
+        cls, market: MatkaMarket, featured_market_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        if featured_market_id is None:
+            featured_market_id = cls.get_today_featured_market_id()
         agg = MatkaBet.objects.filter(market=market, status=MatkaBet.Status.PENDING).aggregate(
             cnt=Count('id'), vol=Sum('total_amount')
         )
@@ -307,6 +539,7 @@ class MatkaService:
             'liveBetsCount': int(agg['cnt'] or 0),
             'liveTotalVolume': float(agg['vol'] or 0),
             'timeRemaining': time_rem,
+            'isFeaturedToday': market.market_id == featured_market_id,
         }
 
     @classmethod
@@ -397,6 +630,141 @@ class MatkaService:
         market.live_status = ls
         market.status = 'closed' if ls == 'closed' else ('suspended' if ls == 'suspended' else 'active')
         market.save(update_fields=['live_status', 'status', 'updated_at'])
+        return market
+
+    @classmethod
+    @transaction.atomic
+    def update_market(cls, market_identifier: str, payload: Dict[str, Any]) -> MatkaMarket:
+        market = cls.resolve_market(market_identifier)
+        data = payload or {}
+        update_fields = []
+
+        if 'name' in data and data.get('name') is not None:
+            name = str(data.get('name')).strip()
+            if not name:
+                raise ValidationException(message='Market name cannot be empty.')
+            market.name = name
+            update_fields.append('name')
+
+        open_val = data.get('openTime', data.get('open_time'))
+        if open_val is not None:
+            open_str = str(open_val).strip()
+            if not re.match(r'^\d{2}:\d{2}$', open_str):
+                raise ValidationException(message='openTime must be in HH:MM format.')
+            market.open_time = open_str
+            update_fields.append('open_time')
+
+        close_val = data.get('closeTime', data.get('close_time'))
+        if close_val is not None:
+            close_str = str(close_val).strip()
+            if not re.match(r'^\d{2}:\d{2}$', close_str):
+                raise ValidationException(message='closeTime must be in HH:MM format.')
+            market.close_time = close_str
+            update_fields.append('close_time')
+
+        cutoff_val = data.get('cutoffMinutes', data.get('cutoff_minutes'))
+        if cutoff_val is not None and cutoff_val != '':
+            try:
+                cutoff = int(cutoff_val)
+            except (TypeError, ValueError):
+                raise ValidationException(message='cutoffMinutes must be an integer.')
+            if cutoff < 0:
+                raise ValidationException(message='cutoffMinutes must be non-negative.')
+            market.cutoff_minutes = cutoff
+            update_fields.append('cutoff_minutes')
+
+        ls_val = data.get('liveStatus', data.get('live_status'))
+        if ls_val is not None and ls_val != '':
+            ls = str(ls_val).strip().lower()
+            if ls not in MatkaMarket.LiveStatus.values:
+                raise ValidationException(message=f"Invalid liveStatus '{ls_val}'.")
+            market.live_status = ls
+            market.status = 'closed' if ls == 'closed' else ('suspended' if ls == 'suspended' else 'active')
+            update_fields.extend(['live_status', 'status'])
+
+        res_val = data.get('currentResult', data.get('current_result'))
+        parsed_result = None
+        if res_val is not None:
+            res_str = str(res_val).strip()
+            market.current_result = res_str
+            update_fields.append('current_result')
+            today_str = _ist_now().date().isoformat()
+            parts = [p.strip() for p in res_str.split('-')]
+            op = parts[0] if len(parts) >= 1 and re.match(r'^\d{3}$', parts[0]) else ''
+            cp = parts[2] if len(parts) >= 3 and re.match(r'^\d{3}$', parts[2]) else ''
+            jd = parts[1] if len(parts) >= 2 and re.match(r'^\d{2}$', parts[1]) else ''
+            if op and cp:
+                oa = calc_ank(op)
+                ca = calc_ank(cp)
+                jd = jd or f"{oa}{ca}"
+                market.last_open_pana = op
+                market.last_open_ank = oa
+                market.last_close_pana = cp
+                market.last_close_ank = ca
+                market.last_jodi = jd
+                market.last_result_date = today_str
+                update_fields.extend([
+                    'last_open_pana', 'last_open_ank', 'last_close_pana',
+                    'last_close_ank', 'last_jodi', 'last_result_date',
+                ])
+                parsed_result = ('full', op, oa, cp, ca, jd, today_str)
+            elif op:
+                oa = calc_ank(op)
+                jodi_partial = f"{oa}*"
+                market.last_open_pana = op
+                market.last_open_ank = oa
+                market.last_close_pana = ''
+                market.last_close_ank = ''
+                market.last_jodi = ''
+                market.last_result_date = today_str
+                update_fields.extend([
+                    'last_open_pana', 'last_open_ank', 'last_close_pana',
+                    'last_close_ank', 'last_jodi', 'last_result_date',
+                ])
+                parsed_result = ('open_only', op, oa, '', '', jodi_partial, today_str)
+            elif '*' in res_str:
+                market.last_open_pana = ''
+                market.last_open_ank = ''
+                market.last_close_pana = ''
+                market.last_close_ank = ''
+                market.last_jodi = ''
+                update_fields.extend([
+                    'last_open_pana', 'last_open_ank', 'last_close_pana',
+                    'last_close_ank', 'last_jodi',
+                ])
+                MatkaResult.objects.filter(market=market, result_date=today_str).delete()
+
+        if not update_fields:
+            return market
+
+        update_fields.append('updated_at')
+        market.save(update_fields=list(dict.fromkeys(update_fields)))
+
+        if parsed_result:
+            st, op, oa, cp, ca, jd, today_str = parsed_result
+            existing_res = MatkaResult.objects.filter(market=market, result_date=today_str).order_by('-declared_at').first()
+            if existing_res:
+                existing_res.open_pana = op
+                existing_res.open_ank = oa
+                existing_res.close_pana = cp
+                existing_res.close_ank = ca
+                existing_res.jodi = jd
+                existing_res.stage = st
+                existing_res.declared_at = timezone.now()
+                existing_res.save()
+            else:
+                MatkaResult.objects.create(
+                    result_id=f"res_{market.market_id}_{today_str}_{uuid.uuid4().hex[:4]}",
+                    market=market,
+                    result_date=today_str,
+                    open_pana=op,
+                    open_ank=oa,
+                    close_pana=cp,
+                    close_ank=ca,
+                    jodi=jd,
+                    stage=st,
+                )
+
         return market
 
     @classmethod
@@ -553,14 +921,20 @@ class MatkaService:
         st = (stage or 'full').strip().lower()
         op = (open_pana or '').strip()
         cp = (close_pana or '').strip()
-        rdate = (result_date or timezone.localdate().isoformat()).strip()
+        rdate = (result_date or _ist_now().date().isoformat()).strip()
+        existing_res = (
+            MatkaResult.objects.select_for_update()
+            .filter(market=market, result_date=rdate)
+            .order_by('-declared_at')
+            .first()
+        )
 
         if st == 'close_only':
             if not cp or len(cp) != 3 or not cp.isdigit():
                 raise ValidationException(message="Close Pana must be a 3-digit number.")
             if not op:
-                op = market.last_open_pana or '128'
-            oa = market.last_open_ank or calc_ank(op)
+                op = (existing_res.open_pana if existing_res and existing_res.open_pana else market.last_open_pana) or '128'
+            oa = calc_ank(op)
             ca = calc_ank(cp)
             jodi = f"{oa}{ca}"
             formatted = f"{op} - {jodi} - {cp}"
@@ -595,19 +969,33 @@ class MatkaService:
         market.status = MatkaMarket.Status.ACTIVE if st == 'open_only' else MatkaMarket.Status.CLOSED
         market.save()
 
-        res_id = f"res_{market.market_id}_{rdate}_{uuid.uuid4().hex[:4]}"
-        result_obj = MatkaResult.objects.create(
-            result_id=res_id,
-            market=market,
-            result_date=rdate,
-            open_pana=op,
-            open_ank=oa,
-            close_pana=cp,
-            close_ank=ca,
-            jodi=jodi,
-            stage=st,
-            declared_by=admin_user if (admin_user and getattr(admin_user, 'is_authenticated', False)) else None,
-        )
+        if existing_res:
+            existing_res.open_pana = op
+            existing_res.open_ank = oa
+            existing_res.close_pana = cp
+            existing_res.close_ank = ca
+            existing_res.jodi = jodi
+            existing_res.stage = st
+            existing_res.declared_by = (
+                admin_user if (admin_user and getattr(admin_user, 'is_authenticated', False)) else existing_res.declared_by
+            )
+            existing_res.declared_at = timezone.now()
+            existing_res.save()
+            result_obj = existing_res
+        else:
+            res_id = f"res_{market.market_id}_{rdate}_{uuid.uuid4().hex[:4]}"
+            result_obj = MatkaResult.objects.create(
+                result_id=res_id,
+                market=market,
+                result_date=rdate,
+                open_pana=op,
+                open_ank=oa,
+                close_pana=cp,
+                close_ank=ca,
+                jodi=jodi,
+                stage=st,
+                declared_by=admin_user if (admin_user and getattr(admin_user, 'is_authenticated', False)) else None,
+            )
 
         # Auto-settle PENDING bets for this market
         rates_map = {r.game_type_id: r.payout_multiplier for r in MatkaRate.objects.all()}
@@ -787,5 +1175,180 @@ class MatkaService:
             'wonBetsCount': s.won_bets_count,
             'totalCredited': float(s.total_credited),
             'status': s.status,
+        }
+
+    @classmethod
+    def compute_schedule_status(
+        cls, market: MatkaMarket, now_ist: Optional[datetime] = None, today_result_obj: Optional[MatkaResult] = None
+    ) -> Dict[str, Any]:
+        now_dt = _ist_now(now_ist)
+        open_at = _parse_hhmm_on_date(market.open_time, now_dt)
+        close_at = _parse_hhmm_on_date(market.close_time, now_dt)
+
+        def fmt_countdown(total_secs: int) -> str:
+            secs = max(0, int(total_secs))
+            h, rem = divmod(secs, 3600)
+            m, s = divmod(rem, 60)
+            return f"{h:02d}:{m:02d}:{s:02d}"
+
+        if (
+            today_result_obj is not None
+            and today_result_obj.stage in (MatkaResult.Stage.FULL, MatkaResult.Stage.CLOSE_ONLY)
+            and bool(today_result_obj.close_pana)
+        ) or market.live_status in (MatkaMarket.LiveStatus.CLOSED, MatkaMarket.LiveStatus.SUSPENDED):
+            state = 'CLOSED'
+            status_label = 'Closed'
+            next_event_label = 'Next open in'
+            tomorrow = now_dt + timedelta(days=1)
+            next_cfg = FEATURED_BY_WEEKDAY.get(_js_weekday(tomorrow))
+            next_open = _parse_hhmm_on_date(next_cfg['open_time'] if next_cfg else market.open_time, tomorrow)
+            diff_secs = max(0, int((next_open - now_dt).total_seconds()))
+        elif (today_result_obj is not None and bool(today_result_obj.open_pana)) or market.live_status == MatkaMarket.LiveStatus.RESULT_AWAITED:
+            state = 'OPEN_REVEALED'
+            status_label = 'Live'
+            next_event_label = 'Closes in'
+            diff_secs = max(0, int((close_at - now_dt).total_seconds()))
+        elif now_dt < open_at:
+            state = 'BEFORE_OPEN'
+            status_label = 'Waiting'
+            next_event_label = 'Opens in'
+            diff_secs = max(0, int((open_at - now_dt).total_seconds()))
+        elif now_dt <= close_at:
+            state = 'OPEN_REVEALED'
+            status_label = 'Live'
+            next_event_label = 'Closes in'
+            diff_secs = max(0, int((close_at - now_dt).total_seconds()))
+        else:
+            state = 'CLOSED'
+            status_label = 'Closed'
+            next_event_label = 'Next open in'
+            tomorrow = now_dt + timedelta(days=1)
+            next_cfg = FEATURED_BY_WEEKDAY.get(_js_weekday(tomorrow))
+            next_open = _parse_hhmm_on_date(next_cfg['open_time'] if next_cfg else market.open_time, tomorrow)
+            diff_secs = max(0, int((next_open - now_dt).total_seconds()))
+
+        return {
+            'state': state,
+            'statusLabel': status_label,
+            'countdown': fmt_countdown(diff_secs),
+            'countdownSeconds': diff_secs,
+            'nextEventLabel': next_event_label,
+        }
+
+    @staticmethod
+    def redact_result_for_state(
+        result_obj: Optional[MatkaResult], state: str, date_iso: str
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {'date': date_iso}
+        if not result_obj:
+            return payload
+
+        has_open = bool(result_obj.open_pana)
+        has_close = bool(result_obj.close_pana)
+        if state == 'BEFORE_OPEN' and not has_open and not has_close:
+            return payload
+
+        if has_open:
+            payload['openPanna'] = result_obj.open_pana
+
+        if state == 'CLOSED' or has_close:
+            if result_obj.jodi and '*' not in result_obj.jodi:
+                payload['jodi'] = result_obj.jodi
+            if has_close:
+                payload['closePanna'] = result_obj.close_pana
+        return payload
+
+    @classmethod
+    def get_today_result_for_user(
+        cls, market_identifier: str, now_override: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        market = cls.resolve_market(market_identifier)
+        now_dt = _ist_now(now_override)
+        today_str = now_dt.date().isoformat()
+        res_obj = (
+            MatkaResult.objects.filter(market=market, result_date=today_str)
+            .order_by('-declared_at')
+            .first()
+        )
+        sched = cls.compute_schedule_status(market, now_dt, res_obj)
+        return cls.redact_result_for_state(res_obj, sched['state'], today_str)
+
+    @classmethod
+    def get_market_history_for_user(
+        cls, market_identifier: str, days: int = 7, now_override: Optional[datetime] = None
+    ) -> List[Dict[str, Any]]:
+        market = cls.resolve_market(market_identifier)
+        now_dt = _ist_now(now_override)
+        today_str = now_dt.date().isoformat()
+        count = max(1, min(int(days or 7), 30))
+        qs = (
+            MatkaResult.objects.filter(market=market, result_date__lt=today_str)
+            .order_by('-result_date', '-declared_at')[:count]
+        )
+        history: List[Dict[str, Any]] = []
+        seen_dates = set()
+        for r in qs:
+            if r.result_date in seen_dates:
+                continue
+            seen_dates.add(r.result_date)
+            item: Dict[str, Any] = {'date': r.result_date}
+            if r.open_pana:
+                item['openPanna'] = r.open_pana
+            if r.jodi and '*' not in r.jodi:
+                item['jodi'] = r.jodi
+            if r.close_pana:
+                item['closePanna'] = r.close_pana
+            history.append(item)
+
+        if not history:
+            fallback_qs = (
+                MatkaResult.objects.filter(result_date__lt=today_str)
+                .select_related('market')
+                .order_by('-result_date', '-declared_at')[: count * 3]
+            )
+            for r in fallback_qs:
+                if r.result_date in seen_dates:
+                    continue
+                seen_dates.add(r.result_date)
+                item: Dict[str, Any] = {'date': r.result_date}
+                if r.open_pana:
+                    item['openPanna'] = r.open_pana
+                if r.jodi and '*' not in r.jodi:
+                    item['jodi'] = r.jodi
+                if r.close_pana:
+                    item['closePanna'] = r.close_pana
+                history.append(item)
+                if len(history) >= count:
+                    break
+        return history
+
+    @classmethod
+    def get_featured_market_payload(
+        cls, days: int = 7, now_override: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        ensure_default_seed()
+        now_dt = _ist_now(now_override)
+        today_str = now_dt.date().isoformat()
+        market = cls.get_today_featured_market(now_dt)
+
+        res_obj = (
+            MatkaResult.objects.filter(market=market, result_date=today_str)
+            .order_by('-declared_at')
+            .first()
+        )
+        status_info = cls.compute_schedule_status(market, now_dt, res_obj)
+        today_result = cls.redact_result_for_state(res_obj, status_info['state'], today_str)
+        history = cls.get_market_history_for_user(market.market_id, days=days, now_override=now_dt)
+        return {
+            'market': {
+                'id': market.market_id,
+                'name': market.name,
+                'openTime': market.open_time,
+                'closeTime': market.close_time,
+            },
+            'status': status_info,
+            'todayResult': today_result,
+            'history': history,
+            'serverTime': now_dt.isoformat(),
         }
 
