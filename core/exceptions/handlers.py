@@ -80,11 +80,13 @@ def custom_exception_handler(exc, context):
         )
 
     # 4. Unhandled server error (500)
+    # Never echo exception text back to the client: it can leak SQL, file
+    # paths, and configuration. Full detail is logged server-side only.
     logger.exception("Unhandled server exception: %s", exc)
     return standard_response(
         success=False,
         message="An unexpected server error occurred.",
-        errors={"error": str(exc)},
+        errors={"detail": "An unexpected server error occurred."},
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR
     )
 

@@ -4,12 +4,13 @@ Rummy Wallet Views:
 - GET /api/wallet/history
 - POST /api/rummy/table/buy-in/
 - POST /api/rummy/table/settle-win/
+
+All wallet-mutating Rummy endpoints require an authenticated caller. The wallet
+owner is ALWAYS derived from the JWT (`request.user`); callers may never supply
+a username/mobile number to act on someone else's wallet.
 """
 from decimal import Decimal
-import re
-from django.contrib.auth import get_user_model
 from rest_framework import status
-from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from apps.games.rummy.repositories import RummyWalletRepository
 from apps.games.rummy.serializers import RummyWalletTransactionSerializer
@@ -20,18 +21,12 @@ from apps.agents.commission_service import AgentCommissionService
 from .base import RummyBaseAPIView
 
 
-def _resolve_rummy_user(request):
-    if request.user and request.user.is_authenticated:
-        return request.user
-    UserModel = get_user_model()
-    username = str(request.data.get('username') or request.query_params.get('username') or '').strip()
-    mobile = re.sub(r'\D', '', str(request.data.get('mobile_number') or request.query_params.get('mobile_number') or '').strip())
-    u = None
-    if username:
-        u = UserModel.objects.filter(username__iexact=username).first()
-    if u is None and len(mobile) >= 10:
-        u = UserModel.objects.filter(phone__endswith=mobile[-10:]).first()
-    return u
+def _authenticated_user_or_none(request):
+    """Return the JWT-authenticated user, never a client-supplied identity."""
+    user = getattr(request, 'user', None)
+    if user is not None and user.is_authenticated:
+        return user
+    return None
 
 
 class RummyWalletBalanceView(RummyBaseAPIView):
@@ -55,11 +50,10 @@ class RummyWalletHistoryView(RummyBaseAPIView):
 
 
 class RummyTableBuyInView(RummyBaseAPIView):
-    """POST /api/rummy/table/buy-in/: Atomically deduct table buy-in from user's MySQL wallet."""
-    permission_classes = [AllowAny]
+    """POST /api/rummy/table/buy-in/: Atomically deduct table buy-in from the caller's wallet."""
 
     def post(self, request):
-        req_user = _resolve_rummy_user(request)
+        req_user = _authenticated_user_or_none(request)
         if req_user is None:
             return Response({'success': False, 'message': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
 
@@ -113,11 +107,10 @@ class RummyTableBuyInView(RummyBaseAPIView):
 
 
 class RummyTableSettleWinView(RummyBaseAPIView):
-    """POST /api/rummy/table/settle-win/: Idempotently credit Rummy winnings to user's MySQL wallet."""
-    permission_classes = [AllowAny]
+    """POST /api/rummy/table/settle-win/: Idempotently credit Rummy winnings to the caller's wallet."""
 
     def post(self, request):
-        req_user = _resolve_rummy_user(request)
+        req_user = _authenticated_user_or_none(request)
         if req_user is None:
             return Response({'success': False, 'message': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
 

@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 
 from core.utils import standard_response
 from core.constants import Role
@@ -23,6 +24,8 @@ from apps.users.repositories import UserRepository
 class UserLoginView(APIView):
     """User / Player login endpoint returning JWT tokens."""
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
@@ -111,29 +114,39 @@ class SeamlessUserTokenView(APIView):
 
 
 class UserGameActivityView(APIView):
-    """Retrieves unified game activity, stakes paid, wins, and losses for the player."""
-    permission_classes = [AllowAny]
+    """Retrieves unified game activity, stakes paid, wins, and losses for the player.
+
+    The activity owner is derived from the JWT. Staff/admin callers may look up
+    another account via `user_id`; regular callers can only read their own data.
+    Query-string username/mobile resolution was removed (anonymous IDOR).
+    """
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        import re
         from django.contrib.auth import get_user_model
-        from django.db.models import Q
 
-        user = request.user if (request.user and request.user.is_authenticated) else None
-        if user is None:
-            UserModel = get_user_model()
-            username = (request.query_params.get('username') or '').strip()
-            mobile = re.sub(r'\D', '', (request.query_params.get('mobile_number') or '').strip())
-            if username:
-                user = UserModel.objects.filter(username__iexact=username).first()
-            if user is None and len(mobile) >= 10:
-                user = UserModel.objects.filter(phone__endswith=mobile[-10:]).first()
+        UserModel = get_user_model()
+        user = request.user
+        requested_user_id = str(request.query_params.get('user_id') or '').strip()
+        can_lookup_other = (
+            getattr(user, 'is_staff', False)
+            or getattr(user, 'is_superuser', False)
+            or getattr(user, 'is_admin_role', False)
+            or getattr(user, 'is_manager_role', False)
+        )
+        if requested_user_id and can_lookup_other:
+            if not requested_user_id.isdigit():
+                return standard_response(
+                    success=False,
+                    message="Requested user does not exist.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+            user = UserModel.objects.filter(id=int(requested_user_id)).first()
             if user is None:
                 return standard_response(
                     success=False,
-                    message="Authentication credentials were not provided.",
-                    errors={"detail": "Authentication credentials were not provided."},
-                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    message="Requested user does not exist.",
+                    status_code=status.HTTP_404_NOT_FOUND,
                 )
 
         game_filter = request.query_params.get('game', 'all')

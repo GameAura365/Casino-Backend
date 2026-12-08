@@ -1534,27 +1534,12 @@ class AgentUserCoinRequestsView(APIView):
     - BUY requests (CoinPurchaseRequest: player buying coins from agent)
     - SELL requests (CoinSellingRequest: player selling/cashing out coins to agent)
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsAgentOrAdmin]
 
     def get(self, request):
-        agent_user = request.user if (request.user and request.user.is_authenticated) else None
-        if agent_user is None:
-            agent_id = (request.query_params.get('agent_id') or '').strip()
-            agent_username = (request.query_params.get('agent_username') or '').strip()
-            if agent_id.isdigit():
-                agent_user = User.objects.filter(id=int(agent_id), role=User.Role.AGENT).first()
-            if agent_user is None and agent_username:
-                agent_user = User.objects.filter(
-                    models.Q(username__iexact=agent_username) | models.Q(name__iexact=agent_username),
-                    role=User.Role.AGENT,
-                ).first()
-            if agent_user is None:
-                return standard_response(
-                    success=False,
-                    message="Authentication credentials were not provided.",
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                )
-        elif not (getattr(agent_user, 'is_agent_role', False) or getattr(agent_user, 'is_admin_role', False)):
+        agent_user = request.user
+
+        if not (getattr(agent_user, 'is_agent_role', False) or getattr(agent_user, 'is_admin_role', False)):
             return standard_response(
                 success=False,
                 message="Access restricted to Agents.",

@@ -29,6 +29,7 @@ from .settlement_service import (
     CoinSettlementService,
     InvalidSettlementDataException,
 )
+from apps.accounts.permissions import IsAdminOrManagerRole
 
 User = get_user_model()
 
@@ -255,8 +256,11 @@ class CancelGameSessionView(APIView):
     7. Handle game cancellations & refund all participants.
     POST /api/game-sessions/<session_code_or_id>/cancel/
     Payload: {"reason": "Host left / technical error"}
+
+    Cancellation refunds stakes, so it is restricted to trusted operators
+    (admin / casino manager) rather than any authenticated player.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, session_code_or_id):
         serializer = CancelGameSessionSerializer(data=request.data)
@@ -297,8 +301,11 @@ class CompleteGameSessionView(APIView):
     9. Validate game completion & settle prize pot.
     POST /api/game-sessions/<session_code_or_id>/complete/
     Payload: {"winner_id": 5, "result_summary": {...}}
+
+    Settlement decides who receives the pot, so only trusted operators
+    (admin / casino manager) may call it.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, session_code_or_id):
         serializer = CompleteGameSessionSerializer(data=request.data)
@@ -410,8 +417,12 @@ class EngineSettleGameSessionView(APIView):
     - Records immutable ledger transactions
     - Generates cryptographic validation digest
     - Idempotently prevents double settlement
+
+    Restricted to trusted operators (admin / casino manager). This endpoint
+    accepts `winner_id` from the request body, so exposing it to players would
+    let any player choose the winner of any session.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, session_code_or_id):
         serializer = EngineSettleGameSessionSerializer(data=request.data)

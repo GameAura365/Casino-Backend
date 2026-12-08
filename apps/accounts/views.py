@@ -253,6 +253,8 @@ class AgentLoginView(APIView):
     Returns JWT access & refresh tokens with agent commission metrics.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = AgentLoginSerializer(data=request.data)
@@ -288,6 +290,8 @@ class AdminLoginView(APIView):
     Returns JWT access & refresh tokens.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = AdminLoginSerializer(data=request.data)
@@ -326,6 +330,8 @@ class CasinoManagerLoginView(APIView):
     Authenticates Managers (role=MANAGER) or Admins (role=ADMIN) using email, mobile, or username.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = CasinoManagerLoginSerializer(data=request.data)

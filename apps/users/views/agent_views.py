@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 
 from core.utils import standard_response
 from core.constants import Role
@@ -23,6 +24,8 @@ from apps.users.repositories import AgentRepository, UserRepository
 class AgentAuthLoginView(APIView):
     """Agent login endpoint returning JWT tokens."""
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)

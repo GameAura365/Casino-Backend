@@ -5,6 +5,7 @@ Thin controller layer handling requests and responses for superadmin operations.
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import ScopedRateThrottle
 
 from core.utils import standard_response
 from core.constants import Role
@@ -21,6 +22,8 @@ from apps.users.repositories import UserRepository, AgentRepository
 class AdminLoginView(APIView):
     """Admin login endpoint."""
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)

@@ -159,23 +159,25 @@ class MustChangePasswordGate(BasePermission):
             return True
 
         if getattr(request.user, 'must_change_password', False):
-            path = getattr(request, 'path_info', '')
-            if any(endpoint in path for endpoint in ['change-password', 'logout', 'token/refresh', 'token/verify']):
-                return True
-
-            allowed_view_names = [
+            # Match explicit view classes rather than substrings of the URL
+            # path; substring checks (``'logout' in path``) can be bypassed by
+            # any route that happens to contain the word.
+            allowed_view_names = {
                 'UserChangePasswordView',
                 'UserAuthChangePasswordView',
                 'AgentAuthChangePasswordView',
+                'AdminChangePasswordView',
+                'AgentUserChangePasswordView',
+                'AgentChangeUserPasswordView',
+                'AdminChangeAgentPasswordView',
                 'LogoutView',
                 'UserLogoutView',
                 'AgentAuthLogoutView',
                 'TokenRefreshView',
                 'CustomTokenRefreshView',
                 'TokenVerifyView',
-            ]
-            view_class_name = view.__class__.__name__
-            if view_class_name not in allowed_view_names:
+            }
+            if view.__class__.__name__ not in allowed_view_names:
                 return False
         return True
 

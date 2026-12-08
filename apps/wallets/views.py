@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -91,33 +91,20 @@ class StandardResultsSetPagination(PageNumberPagination):
 class WalletBalanceView(APIView):
     """
     2. Get wallet balance API:
-    Retrieves the user's coin wallet breakdown.
+    Retrieves the authenticated caller's coin wallet breakdown.
+
+    The wallet owner is derived from the JWT only. Query-string
+    `username`/`mobile_number` lookups were removed because they allowed
+    anonymous balance disclosure for any account.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
     # Balance is polled by the UI; give it a dedicated per-minute scope
     # instead of the global 2000/day user cap.
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = 'wallet_balance'
 
     def get(self, request):
-        import re
-        user = request.user if (request.user and request.user.is_authenticated) else None
-        if user is None:
-            username = (request.query_params.get('username') or '').strip()
-            mobile = re.sub(r'\D', '', (request.query_params.get('mobile_number') or '').strip())
-            if username:
-                user = User.objects.filter(username__iexact=username).first()
-            if user is None and len(mobile) >= 10:
-                user = User.objects.filter(phone__endswith=mobile[-10:]).first()
-            if user is None:
-                return standard_response(
-                    success=False,
-                    message="Authentication credentials were not provided.",
-                    errors={"detail": "Authentication credentials were not provided."},
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                )
-
-        wallet = WalletService.get_or_create_wallet(user)
+        wallet = WalletService.get_or_create_wallet(request.user)
         serializer = WalletBalanceSerializer(wallet)
         return standard_response(
             success=True,
@@ -517,20 +504,13 @@ class UserCoinPurchaseRequestListCreateView(APIView):
         - Agent: views pending/approved/rejected requests from their downline players.
         - Admin: views all requests platform-wide.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def _resolve_user(self, request):
-        import re
-        if request.user and request.user.is_authenticated:
-            return request.user
-        username = str(request.data.get('username') or request.query_params.get('username') or '').strip()
-        mobile = re.sub(r'\D', '', str(request.data.get('mobile_number') or request.query_params.get('mobile_number') or '').strip())
-        u = None
-        if username:
-            u = User.objects.filter(username__iexact=username).first()
-        if u is None and len(mobile) >= 10:
-            u = User.objects.filter(phone__endswith=mobile[-10:]).first()
-        return u
+        # Identity comes from the JWT only; never from a client-supplied
+        # username/mobile (that allowed acting on other players' wallets).
+        user = getattr(request, 'user', None)
+        return user if (user is not None and user.is_authenticated) else None
 
     def get(self, request):
         req_user = self._resolve_user(request)
@@ -791,20 +771,13 @@ class UserCoinSellingRequestListCreateView(APIView):
     - POST: Player enters coins to sell and submits selling request.
       Backend reserves requested coins in player's wallet and notifies agent.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def _resolve_user(self, request):
-        import re
-        if request.user and request.user.is_authenticated:
-            return request.user
-        username = str(request.data.get('username') or request.query_params.get('username') or '').strip()
-        mobile = re.sub(r'\D', '', str(request.data.get('mobile_number') or request.query_params.get('mobile_number') or '').strip())
-        u = None
-        if username:
-            u = User.objects.filter(username__iexact=username).first()
-        if u is None and len(mobile) >= 10:
-            u = User.objects.filter(phone__endswith=mobile[-10:]).first()
-        return u
+        # Identity comes from the JWT only; never from a client-supplied
+        # username/mobile (that allowed acting on other players' wallets).
+        user = getattr(request, 'user', None)
+        return user if (user is not None and user.is_authenticated) else None
 
     def get(self, request):
         req_user = self._resolve_user(request)

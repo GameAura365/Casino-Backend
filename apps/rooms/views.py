@@ -3,6 +3,8 @@ Views for Room Management domain.
 Supports creating, joining, leaving, cancelling, and starting game rooms,
 as well as matchmaking lobby listings.
 """
+import logging
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import permissions, status
 from rest_framework.pagination import PageNumberPagination
@@ -34,6 +36,31 @@ from .serializers import (
     UserRoomHistorySerializer,
     UserRoomPlayerSerializer,
 )
+logger = logging.getLogger(__name__)
+
+
+def _safe_exception_message(exc, fallback: str) -> str:
+    """Return user-safe validation text, never raw internal exception details."""
+    if isinstance(exc, DjangoValidationError):
+        if hasattr(exc, 'message_dict'):
+            parts = []
+            for value in exc.message_dict.values():
+                if isinstance(value, (list, tuple)) and value:
+                    parts.append(str(value[0]))
+                elif value:
+                    parts.append(str(value))
+            if parts:
+                return "; ".join(parts)
+        messages = getattr(exc, 'messages', None)
+        if messages:
+            return "; ".join(str(m) for m in messages)
+        return fallback
+    detail = getattr(exc, 'detail', None)
+    if detail:
+        return str(detail)
+    return fallback
+
+
 from .services import (
     AdminGameRoomService,
     AdminMatchRoomService,
@@ -834,7 +861,7 @@ class AdminMatchRoomListCreateView(APIView):
     GET /api/rooms/admin/matches/ -> list match rooms
     POST /api/rooms/admin/matches/ -> create match room
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [IsAdminOrManagerRole]
 
     def get(self, request):
         search = request.query_params.get('search', '')
@@ -860,10 +887,11 @@ class AdminMatchRoomListCreateView(APIView):
                 status_code=status.HTTP_201_CREATED
             )
         except Exception as e:
+            logger.exception("Admin match room creation failed")
             return standard_response(
                 success=False,
-                message=str(e),
-                errors={"detail": str(e)},
+                message=_safe_exception_message(e, "Room could not be created."),
+                errors={"detail": _safe_exception_message(e, "Room could not be created.")},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -875,7 +903,7 @@ class AdminMatchRoomActionView(APIView):
     POST /api/rooms/admin/matches/<room_id>/reset-joined/
     DELETE /api/rooms/admin/matches/<room_id>/
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, room_id, action=None):
         action = action or request.data.get('action') or request.query_params.get('action')
@@ -895,10 +923,11 @@ class AdminMatchRoomActionView(APIView):
                 status_code=status.HTTP_200_OK
             )
         except Exception as e:
+            logger.exception("Admin match room action failed")
             return standard_response(
                 success=False,
-                message=str(e),
-                errors={"detail": str(e)},
+                message=_safe_exception_message(e, "Room operation failed."),
+                errors={"detail": _safe_exception_message(e, "Room operation failed.")},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -911,10 +940,11 @@ class AdminMatchRoomActionView(APIView):
                 status_code=status.HTTP_200_OK
             )
         except Exception as e:
+            logger.exception("Admin match room delete failed")
             return standard_response(
                 success=False,
-                message=str(e),
-                errors={"detail": str(e)},
+                message=_safe_exception_message(e, "Room could not be deleted."),
+                errors={"detail": _safe_exception_message(e, "Room could not be deleted.")},
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -945,7 +975,7 @@ class AdminBannerListCreateView(APIView):
     GET /api/admin/banners/ -> list banner slots
     POST /api/admin/banners/ -> add new banner slot
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [IsAdminRole]
 
     def get(self, request):
         banners = AdminBannerService.list_banners()
@@ -990,7 +1020,7 @@ class AdminBannerDetailView(APIView):
     POST /api/admin/banners/<slot_id>/ -> update slot alias
     DELETE /api/admin/banners/<slot_id>/ -> remove slot
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [IsAdminRole]
 
     def put(self, request, slot_id):
         return self._handle_update(request, slot_id)
@@ -1024,9 +1054,10 @@ class AdminBannerDetailView(APIView):
                 status_code=status.HTTP_200_OK
             )
         except Exception as e:
+            logger.exception("Admin banner update failed")
             return standard_response(
                 success=False,
-                message=str(e),
+                message=_safe_exception_message(e, "Banner could not be updated."),
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 
@@ -1051,9 +1082,10 @@ class AdminBannerDetailView(APIView):
                 status_code=status.HTTP_200_OK
             )
         except Exception as e:
+            logger.exception("Admin banner delete failed")
             return standard_response(
                 success=False,
-                message=str(e),
+                message=_safe_exception_message(e, "Banner could not be removed."),
                 status_code=status.HTTP_400_BAD_REQUEST
             )
 

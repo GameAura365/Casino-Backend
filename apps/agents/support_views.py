@@ -11,6 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 
 from core.utils import standard_response
+from apps.accounts.permissions import IsAgentOrAdmin
 from .models import UserSupportRequest, AgentSupportRequest
 
 logger = logging.getLogger('apps.agents')
@@ -88,14 +89,13 @@ class UserSupportRequestListCreateView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        if request.user and request.user.is_authenticated:
-            qs = UserSupportRequest.objects.filter(user=request.user).select_related('agent').order_by('-created_at')
-        else:
-            mobile = re.sub(r'\D', '', (request.query_params.get('mobile_number') or '').strip())
-            if len(mobile) >= 10:
-                qs = UserSupportRequest.objects.filter(mobile_number__endswith=mobile[-10:]).select_related('agent').order_by('-created_at')
-            else:
-                qs = UserSupportRequest.objects.none()
+        if not (request.user and request.user.is_authenticated):
+            return standard_response(
+                success=False,
+                message='Authentication credentials were not provided.',
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        qs = UserSupportRequest.objects.filter(user=request.user).select_related('agent').order_by('-created_at')
         items = [_serialize_support_request(obj) for obj in qs]
         return standard_response(
             data={'requests': items, 'tickets': items},
@@ -231,30 +231,14 @@ class AgentSupportRequestListView(APIView):
     """
     GET /api/agent/support-requests/
     Lists support requests submitted by users managed by the Agent.
+
+    Identity comes from the JWT only; `agent_id`/`agent_username` query-string
+    fallbacks were removed (anonymous ticket IDOR).
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsAgentOrAdmin]
 
     def get(self, request):
-        from django.contrib.auth import get_user_model
-        UserModel = get_user_model()
-
-        user = request.user if (request.user and request.user.is_authenticated) else None
-        if user is None:
-            agent_id = (request.query_params.get('agent_id') or '').strip()
-            agent_username = (request.query_params.get('agent_username') or '').strip()
-            if agent_id.isdigit():
-                user = UserModel.objects.filter(id=int(agent_id), role='AGENT').first()
-            if user is None and agent_username:
-                user = UserModel.objects.filter(
-                    Q(username__iexact=agent_username) | Q(name__iexact=agent_username),
-                    role='AGENT',
-                ).first()
-            if user is None:
-                return standard_response(
-                    success=False,
-                    message='Authentication credentials were not provided.',
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                )
+        user = request.user
 
         role = getattr(user, 'role', None)
         if role not in ('AGENT', 'ADMIN') and not getattr(user, 'is_superuser', False):
@@ -287,8 +271,11 @@ class AgentSupportRequestStatusUpdateView(APIView):
     """
     PATCH/POST /api/agent/support-requests/<ticket_id>/status/
     Updates the status (open, in_progress, resolved, closed) and optional note.
+
+    Identity comes from the JWT only; body/query `agent_id` fallbacks were
+    removed so anonymous callers can no longer mutate any ticket.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsAgentOrAdmin]
 
     def patch(self, request, ticket_id):
         return self._update(request, ticket_id)
@@ -297,26 +284,7 @@ class AgentSupportRequestStatusUpdateView(APIView):
         return self._update(request, ticket_id)
 
     def _update(self, request, ticket_id):
-        from django.contrib.auth import get_user_model
-        UserModel = get_user_model()
-
-        user = request.user if (request.user and request.user.is_authenticated) else None
-        if user is None:
-            agent_id = str(request.data.get('agent_id') or request.query_params.get('agent_id') or '').strip()
-            agent_username = str(request.data.get('agent_username') or request.query_params.get('agent_username') or '').strip()
-            if agent_id.isdigit():
-                user = UserModel.objects.filter(id=int(agent_id), role='AGENT').first()
-            if user is None and agent_username:
-                user = UserModel.objects.filter(
-                    Q(username__iexact=agent_username) | Q(name__iexact=agent_username),
-                    role='AGENT',
-                ).first()
-            if user is None:
-                return standard_response(
-                    success=False,
-                    message='Authentication credentials were not provided.',
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                )
+        user = request.user
 
         role = getattr(user, 'role', None)
         if role not in ('AGENT', 'ADMIN') and not getattr(user, 'is_superuser', False):
