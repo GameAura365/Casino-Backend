@@ -7,12 +7,18 @@ End-to-End API Audit & Integration Tests for all 5 Casino Games + Admin Panel AP
 5. Rummy
 6. Unified Admin Casino Management & Wallet Transactions
 """
+from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from apps.games.dragon_tiger.models import DragonTigerRound
+from apps.games.dragon_tiger.services import DragonTigerSyncService
 from apps.games.models import Game
 from apps.games.rummy.models import RummyRoom
 from apps.wallets.models import WalletTransaction
@@ -109,7 +115,8 @@ class AllCasinoGamesE2EAuditTests(APITestCase):
         games_res = self.client.get('/api/v1/games/public/')
         self.assertEqual(games_res.status_code, status.HTTP_200_OK)
 
-    def test_02_dragon_tiger_full_flow_and_admin_control(self):
+    @patch.object(DragonTigerSyncService, '_ensure_timer_thread', return_value=None)
+    def test_02_dragon_tiger_full_flow_and_admin_control(self, _mock_timer_thread):
         p1_token = self._login('/api/user/login/', 'audit_player1', 'AuditPassword123!')
         admin_token = self._login('/api/admin/login/', 'audit_admin', 'AuditPassword123!')
 
@@ -145,6 +152,27 @@ class AllCasinoGamesE2EAuditTests(APITestCase):
             format='json',
         )
         self.assertEqual(confirm_res.status_code, status.HTTP_201_CREATED)
+
+        # Player triggers the authoritative Deal Now countdown. Declaration only
+        # opens after the 2s countdown, so fast-forward the persisted timestamps
+        # to a point inside the manager declaration window.
+        deal_now_res = self.client.post(
+            '/api/v1/dragon-tiger/deal-now/',
+            {'room_id': room_id, 'round_id': round_id},
+            format='json',
+        )
+        self.assertEqual(deal_now_res.status_code, status.HTTP_200_OK)
+
+        dt_round = DragonTigerRound.objects.get(id=round_id)
+        now = timezone.now()
+        dt_round.deal_now_started_at = now - timedelta(seconds=8)
+        dt_round.game_started_at = now - timedelta(seconds=6)
+        dt_round.declaration_deadline = dt_round.game_started_at + timedelta(seconds=15)
+        dt_round.declaration_locked = False
+        dt_round.save(update_fields=[
+            'deal_now_started_at', 'game_started_at',
+            'declaration_deadline', 'declaration_locked',
+        ])
 
         # Admin views room & declares DRAGON win
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {admin_token}')

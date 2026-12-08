@@ -306,7 +306,8 @@ class DragonTigerTests(APITestCase):
 
         db = settings.DATABASES['default']
         self.assertEqual(db['ENGINE'], 'django.db.backends.mysql')
-        self.assertEqual(db['HOST'], '127.0.0.1')
+        # Tests must hit a local MySQL instance, never the shared remote DB.
+        self.assertIn(db['HOST'], ('127.0.0.1', 'localhost'))
         self.assertEqual(str(db['PORT']), '3307')
-        self.assertEqual(db['USER'], 'gaming_user')
+        self.assertNotIn('doctor', db['NAME'].lower())
         self.assertIn(db['NAME'], ('gaming_db', 'test_gaming_db'))
