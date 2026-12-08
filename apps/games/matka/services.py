@@ -844,7 +844,9 @@ class MatkaService:
             payout_multiplier=rate.payout_multiplier,
             potential_win=potential_win,
             status=MatkaBet.Status.PENDING,
-            idempotency_key=idempotency_key,
+            # Normalize blanks to NULL so the (user, idempotency_key) unique
+            # constraint only applies to real client-supplied keys.
+            idempotency_key=(idempotency_key or None),
         )
 
         return {
@@ -955,6 +957,21 @@ class MatkaService:
             jodi = f"{oa}{ca}"
             formatted = f"{op} - {jodi} - {cp}"
 
+        # Re-declaration guard: a result that has already been settled must be
+        # voided first, otherwise a corrected declaration would double-settle
+        # (old winners keep coins, a second settlement row claims new totals).
+        if existing_res and MatkaSettlement.objects.filter(
+            result=existing_res, status=MatkaSettlement.Status.COMPLETED
+        ).exists() and (
+            existing_res.stage == MatkaResult.Stage.FULL or existing_res.stage == st
+        ):
+            raise ValidationException(
+                message=(
+                    "This result has already been settled. Void the existing "
+                    "settlement before declaring a corrected result."
+                )
+            )
+
         # Persist Market & MatkaResult
         market.current_result = formatted
         market.last_open_pana = op
@@ -1007,6 +1024,7 @@ class MatkaService:
         evaluated = 0
         won_count = 0
         total_credited = Decimal('0.00')
+        settled_bet_ids = []
         now = timezone.now()
 
         for bet in pending_bets:
@@ -1023,6 +1041,7 @@ class MatkaService:
                 continue
 
             evaluated += 1
+            settled_bet_ids.append(bet.id)
             if is_win:
                 won_count += 1
                 multiplier = bet.payout_multiplier
@@ -1075,6 +1094,8 @@ class MatkaService:
             status=MatkaSettlement.Status.COMPLETED,
             settled_by=admin_user if (admin_user and getattr(admin_user, 'is_authenticated', False)) else None,
         )
+        if settled_bet_ids:
+            MatkaBet.objects.filter(id__in=settled_bet_ids).update(settlement=settlement_obj)
 
         return {
             'derivedResult': formatted,
@@ -1082,6 +1103,131 @@ class MatkaService:
             'settlement': cls.serialize_settlement(settlement_obj),
             'market': cls.serialize_market_for_admin(market),
         }
+
+    @classmethod
+    @transaction.atomic
+    def void_settlement(cls, settlement_id: str, admin_user=None) -> MatkaSettlement:
+        """
+        Reverses a completed Matka settlement and returns its bets to PENDING.
+
+        The original settlement credited winners through
+        AgentCommissionService.distribute_win_with_commission (player net +
+        admin commission) and credited losers' stakes to the admin wallet via
+        credit_admin_loss. Voiding must reverse those ledger movements, not just
+        flip a status flag.
+
+        Reversal is atomic: if any wallet lacks the balance to reverse (for
+        example winnings already spent), the whole void aborts so coins cannot
+        be silently created. The admin must reconcile manually in that case.
+        """
+        settlement = (
+            MatkaSettlement.objects.select_for_update()
+            .filter(settlement_id=settlement_id)
+            .first()
+        )
+        if not settlement:
+            raise EntityNotFoundException(message="Settlement not found.")
+        if settlement.status == MatkaSettlement.Status.ROLLED_BACK:
+            return settlement
+
+        bets = list(
+            MatkaBet.objects.select_for_update()
+            .filter(settlement=settlement)
+            .select_related('user')
+        )
+        if not bets:
+            # Backward compatibility for settlements created before bets were
+            # linked: match settled bets for the same market around the
+            # settlement timestamp.
+            window = timedelta(minutes=5)
+            bets = list(
+                MatkaBet.objects.select_for_update()
+                .filter(
+                    market=settlement.market,
+                    status__in=[MatkaBet.Status.WON, MatkaBet.Status.LOST],
+                    settled_at__gte=settlement.settled_at - window,
+                    settled_at__lte=settlement.settled_at + window,
+                )
+                .select_related('user')
+            )
+
+        actor = admin_user if getattr(admin_user, 'is_authenticated', False) else None
+        zero = Decimal('0.00')
+
+        for bet in bets:
+            if bet.status == MatkaBet.Status.WON:
+                user_credit = (
+                    WalletTransaction.objects.filter(
+                        user=bet.user,
+                        reference_id=bet.bet_id,
+                        transaction_type=WalletTransaction.TransactionType.CREDIT,
+                        category=WalletTransaction.Category.GAME_WIN,
+                    )
+                    .order_by('-id')
+                    .first()
+                )
+                if user_credit and user_credit.amount > zero:
+                    WalletService.debit_coins(
+                        user=bet.user,
+                        amount=user_credit.amount,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                        description=f"Matka settlement void reversal: {bet.bet_id}",
+                        reference_id=f"VOID-{bet.bet_id}",
+                        performed_by=actor,
+                    )
+                admin_commission = (
+                    WalletTransaction.objects.filter(
+                        reference_id=bet.bet_id,
+                        transaction_type=WalletTransaction.TransactionType.CREDIT,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                    )
+                    .exclude(user=bet.user)
+                    .order_by('-id')
+                    .first()
+                )
+                if admin_commission and admin_commission.amount > zero:
+                    WalletService.debit_coins(
+                        user=admin_commission.user,
+                        amount=admin_commission.amount,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                        description=f"Matka settlement void reversal (commission): {bet.bet_id}",
+                        reference_id=f"VOID-COMM-{bet.bet_id}",
+                        performed_by=actor,
+                    )
+            elif bet.status == MatkaBet.Status.LOST:
+                admin_loss = (
+                    WalletTransaction.objects.filter(
+                        reference_id=f"LOSS-{bet.bet_id}",
+                        transaction_type=WalletTransaction.TransactionType.CREDIT,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                    )
+                    .order_by('-id')
+                    .first()
+                )
+                if admin_loss and admin_loss.amount > zero:
+                    WalletService.debit_coins(
+                        user=admin_loss.user,
+                        amount=admin_loss.amount,
+                        category=WalletTransaction.Category.ADMIN_ADJUSTMENT,
+                        description=f"Matka settlement void reversal (loss): {bet.bet_id}",
+                        reference_id=f"VOID-LOSS-{bet.bet_id}",
+                        performed_by=actor,
+                    )
+
+            bet.status = MatkaBet.Status.PENDING
+            bet.won_amount = zero
+            bet.winning_numbers = []
+            bet.settled_at = None
+            bet.settlement = None
+            bet.save(
+                update_fields=[
+                    'status', 'won_amount', 'winning_numbers', 'settled_at', 'settlement', 'updated_at'
+                ]
+            )
+
+        settlement.status = MatkaSettlement.Status.ROLLED_BACK
+        settlement.save(update_fields=['status', 'updated_at'])
+        return settlement
 
     @classmethod
     @transaction.atomic
@@ -1191,11 +1337,16 @@ class MatkaService:
             m, s = divmod(rem, 60)
             return f"{h:02d}:{m:02d}:{s:02d}"
 
-        if (
+        if now_dt < open_at:
+            state = 'BEFORE_OPEN'
+            status_label = 'Waiting'
+            next_event_label = 'Opens in'
+            diff_secs = max(0, int((open_at - now_dt).total_seconds()))
+        elif (
             today_result_obj is not None
             and today_result_obj.stage in (MatkaResult.Stage.FULL, MatkaResult.Stage.CLOSE_ONLY)
             and bool(today_result_obj.close_pana)
-        ) or market.live_status in (MatkaMarket.LiveStatus.CLOSED, MatkaMarket.LiveStatus.SUSPENDED):
+        ) or market.live_status in (MatkaMarket.LiveStatus.CLOSED, MatkaMarket.LiveStatus.SUSPENDED) or now_dt > close_at:
             state = 'CLOSED'
             status_label = 'Closed'
             next_event_label = 'Next open in'
@@ -1208,24 +1359,11 @@ class MatkaService:
             status_label = 'Live'
             next_event_label = 'Closes in'
             diff_secs = max(0, int((close_at - now_dt).total_seconds()))
-        elif now_dt < open_at:
-            state = 'BEFORE_OPEN'
-            status_label = 'Waiting'
-            next_event_label = 'Opens in'
-            diff_secs = max(0, int((open_at - now_dt).total_seconds()))
-        elif now_dt <= close_at:
+        else:
             state = 'OPEN_REVEALED'
             status_label = 'Live'
             next_event_label = 'Closes in'
             diff_secs = max(0, int((close_at - now_dt).total_seconds()))
-        else:
-            state = 'CLOSED'
-            status_label = 'Closed'
-            next_event_label = 'Next open in'
-            tomorrow = now_dt + timedelta(days=1)
-            next_cfg = FEATURED_BY_WEEKDAY.get(_js_weekday(tomorrow))
-            next_open = _parse_hhmm_on_date(next_cfg['open_time'] if next_cfg else market.open_time, tomorrow)
-            diff_secs = max(0, int((next_open - now_dt).total_seconds()))
 
         return {
             'state': state,
@@ -1243,11 +1381,13 @@ class MatkaService:
         if not result_obj:
             return payload
 
-        has_open = bool(result_obj.open_pana)
-        has_close = bool(result_obj.close_pana)
-        if state == 'BEFORE_OPEN' and not has_open and not has_close:
+        # Before the market opens, no result data may be exposed — even if an
+        # admin has pre-declared an open/close pana for this date.
+        if state == 'BEFORE_OPEN':
             return payload
 
+        has_open = bool(result_obj.open_pana)
+        has_close = bool(result_obj.close_pana)
         if has_open:
             payload['openPanna'] = result_obj.open_pana
 

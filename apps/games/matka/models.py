@@ -94,6 +94,12 @@ class MatkaResult(BaseModel):
     class Meta:
         db_table = 'matka_results'
         ordering = ['-declared_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['market', 'result_date'],
+                name='uniq_matka_result_market_date',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.market.name} {self.result_date}: {self.open_pana}-{self.jodi}-{self.close_pana}"
@@ -114,6 +120,14 @@ class MatkaBet(BaseModel):
     bet_id = models.CharField(max_length=64, unique=True, db_index=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='matka_bets')
     market = models.ForeignKey(MatkaMarket, on_delete=models.CASCADE, related_name='bets')
+    settlement = models.ForeignKey(
+        'MatkaSettlement',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='settled_bets',
+        help_text="Settlement that evaluated this bet (used for auditable void/rollback).",
+    )
     game_type = models.CharField(max_length=40, db_index=True)
     game_type_name = models.CharField(max_length=80)
     session = models.CharField(max_length=10, choices=Session.choices, default=Session.OPEN)
@@ -131,6 +145,17 @@ class MatkaBet(BaseModel):
     class Meta:
         db_table = 'matka_bets'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['market', 'status'], name='matka_bet_market_status_idx'),
+            models.Index(fields=['user', 'status'], name='matka_bet_user_status_idx'),
+            models.Index(fields=['market', 'created_at'], name='matka_bet_market_created_idx'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'idempotency_key'],
+                name='uniq_matka_bet_user_idem',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.bet_id} {self.user.username} {self.market.name} {self.game_type} ({self.total_amount})"

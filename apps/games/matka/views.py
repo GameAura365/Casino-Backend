@@ -296,18 +296,37 @@ class MatkaAdminSettlementVoidView(APIView):
     permission_classes = [IsAdminOrManagerRole]
 
     def post(self, request, settlement_id: str):
-        s = MatkaSettlement.objects.filter(settlement_id=settlement_id).first()
-        if not s:
+        from core.exceptions import (
+            EntityNotFoundException,
+            InsufficientBalanceException,
+            ValidationException as CoreValidationException,
+        )
+
+        try:
+            s = MatkaService.void_settlement(settlement_id, admin_user=request.user)
+        except EntityNotFoundException:
             return standard_response(
                 success=False,
                 message='Settlement not found.',
                 status_code=status.HTTP_404_NOT_FOUND,
             )
-        s.status = MatkaSettlement.Status.ROLLED_BACK
-        s.save(update_fields=['status', 'updated_at'])
+        except InsufficientBalanceException as exc:
+            return standard_response(
+                success=False,
+                message='Cannot reverse settlement: one or more wallets no longer hold the credited coins. Reconcile manually.',
+                errors={'detail': str(exc)},
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        except CoreValidationException as exc:
+            return standard_response(
+                success=False,
+                message='Settlement could not be reversed.',
+                errors={'detail': getattr(exc, 'message', str(exc))},
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
         return standard_response(
             data={'settlement': MatkaService.serialize_settlement(s)},
-            message=f"Settlement {s.settlement_id} marked rolled back.",
+            message=f"Settlement {s.settlement_id} reversed; bets returned to pending.",
         )
 
 
