@@ -158,6 +158,12 @@ class WalletTransaction(models.Model):
         verbose_name = 'Wallet Transaction'
         verbose_name_plural = 'Wallet Transactions'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['user', 'reference_id', 'category'],
+                name='wallet_tx_user_ref_cat_idx',
+            ),
+        ]
 
     def __str__(self):
         return f"[{self.transaction_type}] {self.amount} Coins - {self.user.username} ({self.category})"

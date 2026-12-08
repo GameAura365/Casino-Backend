@@ -55,18 +55,18 @@ class GameResultResponseSerializer(serializers.Serializer):
     selection = serializers.CharField()
     result = serializers.CharField()
     status = serializers.CharField()
-    betAmount = serializers.FloatField()
-    winAmount = serializers.FloatField()
+    betAmount = serializers.DecimalField(max_digits=12, decimal_places=2, coerce_to_string=False)
+    winAmount = serializers.DecimalField(max_digits=12, decimal_places=2, coerce_to_string=False)
 
 
 class GameHistorySerializer(serializers.Serializer):
     """Serializer for user game round history."""
     game_id = serializers.CharField()
     selected_side = serializers.CharField()
-    bet_amount = serializers.FloatField()
+    bet_amount = serializers.DecimalField(max_digits=12, decimal_places=2, coerce_to_string=False)
     result = serializers.CharField()
     game_status = serializers.CharField()
-    payout_amount = serializers.FloatField()
+    payout_amount = serializers.DecimalField(max_digits=12, decimal_places=2, coerce_to_string=False)
     start_time = serializers.DateTimeField()
     end_time = serializers.DateTimeField()
     created_at = serializers.DateTimeField()

@@ -62,6 +62,15 @@ class DragonTigerBet(BaseModel):
         verbose_name = 'Dragon Tiger Bet'
         verbose_name_plural = 'Dragon Tiger Bets'
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['round', 'win_status'], name='dt_bet_round_status_idx'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'round', 'client_request_id'],
+                name='uniq_dt_bet_user_round_req',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.username} - {self.selection} ({self.amount}) - {self.win_status}"
