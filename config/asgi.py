@@ -5,7 +5,14 @@ Routes HTTP requests to standard Django ASGI handler and WebSockets to Django Ch
 import os
 import django
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.development')
+# Production is the default for the deployed ASGI entrypoint. Local development
+# must opt in explicitly with GAMING_ENV=development (or GAMING_SETTINGS_MODULE).
+_default_settings = (
+    'config.settings.development'
+    if os.getenv('GAMING_ENV', '').strip().lower() in ('development', 'dev', 'local', 'test')
+    else 'config.settings.production'
+)
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', os.getenv('GAMING_SETTINGS_MODULE', _default_settings))
 django.setup()
 
 from django.core.asgi import get_asgi_application

@@ -195,10 +195,15 @@ USE_TZ = True
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-STATICFILES_DIRS = [BASE_DIR / 'static']
+STATICFILES_DIRS = [BASE_DIR / 'static'] if (BASE_DIR / 'static').exists() else []
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Upload guardrails (payment receipts, profile images). The web server / object
+# storage should enforce the same limits; see docs/operations.md.
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv('DATA_UPLOAD_MAX_MEMORY_SIZE', str(5 * 1024 * 1024)))
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv('FILE_UPLOAD_MAX_MEMORY_SIZE', str(5 * 1024 * 1024)))
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -241,17 +246,19 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
+    # Short-lived access tokens; panels refresh quietly in the background.
+    # Override in `.env` when a different posture is required.
     'ACCESS_TOKEN_LIFETIME': timedelta(
-        minutes=int(os.getenv('ACCESS_TOKEN_LIFETIME_MINUTES', '1440'))
+        minutes=int(os.getenv('ACCESS_TOKEN_LIFETIME_MINUTES', '60'))
     ),
     'REFRESH_TOKEN_LIFETIME': timedelta(
-        days=int(os.getenv('REFRESH_TOKEN_LIFETIME_DAYS', '30'))
+        days=int(os.getenv('REFRESH_TOKEN_LIFETIME_DAYS', '7'))
     ),
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
     'UPDATE_LAST_LOGIN': True,
     'ALGORITHM': 'HS256',
-    'SIGNING_KEY': os.getenv('JWT_SECRET_KEY', SECRET_KEY),
+    'SIGNING_KEY': os.getenv('JWT_SECRET_KEY') or SECRET_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
     'AUTH_HEADER_NAME': 'HTTP_AUTHORIZATION',
     'USER_ID_FIELD': 'id',

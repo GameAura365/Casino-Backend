@@ -6,7 +6,15 @@ import sys
 
 def main():
     """Run administrative tasks."""
-    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.development')
+    # Management commands default to local development settings. Set
+    # GAMING_ENV=production (or --settings=config.settings.production) when
+    # running against a production deployment.
+    _default_settings = (
+        'config.settings.production'
+        if os.getenv('GAMING_ENV', '').strip().lower() in ('production', 'prod')
+        else 'config.settings.development'
+    )
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', os.getenv('GAMING_SETTINGS_MODULE', _default_settings))
     try:
         from django.core.management import execute_from_command_line
     except ImportError as exc:
