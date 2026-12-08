@@ -1,255 +1,156 @@
-# Agent-Managed User Credentials System Backend
+# Gaming Platform Backend
 
-A robust, production-ready backend built with **Python**, **Django**, **Django REST Framework (DRF)**, **Django Channels**, and a dedicated local **MySQL** instance.
+Django 5.1 / DRF backend for the casino-style gaming platform: Dragon Tiger,
+Andhra Bhar, Lucky 7, Teen Patti, Rummy and Satta Matka, plus wallet/ledger,
+agent commission, admin panels and real-time notifications.
 
-This system implements an **Agent-Managed User Credentials Flow** where agents onboard end-users, generate temporary passwords, enforce mandatory first-login password changes via a custom security gate (`MustChangePasswordGate`), process public password reset requests, deliver instant real-time notifications over WebSockets, and manage user statuses.
+> This README is the entry point. Deep dives live in
+> [`DOCUMENTATION.md`](DOCUMENTATION.md) and
+> [`API_DOCUMENTATION.md`](API_DOCUMENTATION.md); operational procedures live
+> in [`docs/operations.md`](docs/operations.md).
 
----
-
-## 👥 Roles & Responsibilities
-
-1. **Agent (Admin-like Manager)**:
-   - Onboards and manages downline users.
-   - Generates and views secure temporary credentials (returned **ONCE** in the API response; only hashed in DB).
-   - Receives instant real-time WebSocket notifications and in-app alerts when users request password resets.
-   - Resets user passwords on-demand by generating new temporary passwords.
-   - Activates and deactivates downline user accounts.
-2. **User (End-User)**:
-   - Logs in using the temporary credentials issued by their managing agent.
-   - Constrained by `must_change_password = True` (all other user APIs return `HTTP 403 Forbidden`).
-   - Changes password to a permanent strong password (`must_change_password` set to `False`).
-   - Submits public forgot-password requests routed directly to their managing agent.
-
----
-
-## 🔄 Core Flow Walkthrough
+## Architecture at a glance
 
 ```
-[Agent Panel]                                               [End User]
-      │                                                         │
-      │ 1. POST /api/agent/users/ (create user)                 │
-      ├─────────────────────────────────────────────────────────┤ (Agent gives temp password to user)
-      │    Returns random temporary password ONCE               │
-      │    User saved with make_password & must_change=True     │
-      │                                                         │
-      │                                                         │ 2. POST /api/user/login/
-      │                                                         ├───> Returns tokens + must_change_password=True
-      │                                                         │
-      │                                                         │ 3. User tries GET /api/user/profile/
-      │                                                         ├───> HTTP 403: MustChangePasswordGate BLOCKS!
-      │                                                         │
-      │                                                         │ 4. POST /api/user/change-password/
-      │                                                         ├───> Validates old != new, strong password
-      │                                                         │     Sets must_change_password = False
-      │                                                         │
-      │                                                         │ 5. POST /api/user/forgot-password/
-      │                                                         ├───> Public, throttled API
-      │                                                         │     Generic success message (no user enumeration)
-      │ 6. Real-time Notification pushed                        │
-      │<────────────────────────────────────────────────────────┤
-      │    WebSocket event sent to group: agent_<agent_id>      │
-      │    Creates PasswordResetRequest(status=pending)         │
-      │                                                         │
-      │ 7. Agent opens request in panel                         │
-      │    POST /api/agent/password-requests/<id>/reset/        │
-      │    Generates new temp password, returns it ONCE,        │
-      │    Sets user.must_change_password = True, marks DONE    │
-      │                                                         │
-      │ 8. Agent gives new temp password to user                │
-      ├─────────────────────────────────────────────────────────┤
-      │    User logs in and repeats steps 2-4                   │
-      ▼                                                         ▼
+config/              Django project (settings, urls, wsgi/asgi)
+apps/
+  accounts/          Canonical User model, auth, role helpers
+  agents/            Agent profiles, downline isolation, commissions, support
+  users/             Player facade, admin/agent management facades
+  wallets/           Wallet + append-only WalletTransaction ledger (canonical)
+  wallet/            Legacy facade re-exporting apps.wallets
+  games/
+    dragon_tiger/    Round engine, bets, sync, settlement
+    andhra_bhar/     Card game engine
+    lucky_7/         Round engine
+    teenpatti/       Multiplayer table engine
+    rummy/           Table/wallet endpoints
+    matka/           Markets, results, bets, settlements (featured market)
+  game_sessions/     Generic session + coin settlement engine
+  rooms/             Rooms, matches, hero banners
+  matches/           Legacy matchmaking stub
+  transactions/      Legacy transaction stub
+  notifications/     In-app notifications + WebSocket consumers
+core/                Shared exceptions, permissions, pagination, utils
+serve.py             Waitress entrypoint (use this in production)
 ```
 
----
+Money is always stored as `DecimalField` and mutated through
+`apps.wallets.services.WalletService` inside `transaction.atomic` blocks.
+`apps.agents.commission_service.AgentCommissionService` splits winning payouts
+between the player, the managing agent and the house.
 
-## 📦 Tech Stack & Dependencies
-
-- **Framework**: Django 5.x & Django REST Framework (DRF) 3.15+
-- **Authentication**: `djangorestframework-simplejwt` (Role-embedded JWT claims)
-- **Database**: Dedicated local MySQL (`127.0.0.1:3307`, database `gaming_db`)
-- **Environment**: `python-decouple` / `python-dotenv`
-- **Throttling & Security**: DRF ScopedRateThrottle & `django-ratelimit`
-- **Real-Time WebSockets**: `daphne`, `channels`, and `channels-redis`
-- **Password Hashing**: Django PBKDF2 with SHA-256 (600,000 iterations)
-
----
-
-## ⚙️ Installation & Setup
+## Setup
 
 ### 1. Prerequisites
-- Python 3.11 or 3.12
-- Local MySQL server on port 3307 (config: `C:\gaming\mysql-gaming.ini`, data: `C:\gaming\mysql-data`)
 
-### 2. Virtual Environment Setup
+- Python 3.11+
+- MySQL 8+ / MariaDB 10.6+ (local for development, Hostinger for production)
+
+### 2. Virtual environment
+
 ```powershell
 # Windows PowerShell
 python -m venv venv
 .\venv\Scripts\Activate.ps1
+```
 
+```bash
 # Linux / macOS
 python3 -m venv venv
 source venv/bin/activate
 ```
 
-### 3. Install Dependencies
+### 3. Install dependencies
+
 ```bash
 pip install -r requirements.txt
+# or, for an exact reproducible environment:
+pip install -r requirements.lock.txt
 ```
 
-### 4. Configure Environment Variables
-Copy `.env.example` to `.env`. The backend uses a dedicated local MySQL instance; no doctor-platform credentials or remote host are used:
-```env
-SECRET_KEY=your-django-secret-key-here
-DEBUG=False
-ALLOWED_HOSTS=127.0.0.1,localhost
+### 4. Configure environment
 
-GAMING_DB_HOST=127.0.0.1
-GAMING_DB_PORT=3307
-GAMING_DB_NAME=gaming_db
-GAMING_DB_USER=gaming_user
-GAMING_DB_PASSWORD=your_local_mysql_password
+Copy `.env.example` to `.env` and fill it in. Generate secrets with:
 
-JWT_SECRET_KEY=your-jwt-secret-key-here
-```
-
-### 5. Run Database Migrations
 ```bash
-python manage.py makemigrations
+python -c "import secrets; print(secrets.token_urlsafe(64))"
+```
+
+Key variables:
+
+| Variable | Purpose |
+|----------|---------|
+| `GAMING_ENV` | `production` (default for wsgi/asgi) or `development` |
+| `SECRET_KEY` | Django secret. Required and strong in production |
+| `JWT_SECRET_KEY` | SimpleJWT signing key. Required and strong in production |
+| `ALLOWED_HOSTS` | Comma-separated hostnames serving the API |
+| `CORS_ALLOWED_ORIGINS` | Exact panel origins |
+| `GAMING_DB_*` | MySQL host/port/name/user/password |
+| `REDIS_URL` | Channel layer (notifications) |
+
+`config/settings/production.py` **fails fast** when secrets are missing,
+shorter than 32 characters, or still contain example placeholders such as
+`insecure`. `config/settings/development.py` keeps `DEBUG` off unless
+`GAMING_DEBUG=true` is set explicitly.
+
+### 5. Migrate and seed
+
+```bash
 python manage.py migrate
+python manage.py seed_all
 ```
 
-### 6. Create the First Agent (Management Command)
-Use the included `createagent` management command to provision an agent account:
-```bash
-# Interactive mode (prompts for username, email, password):
-python manage.py createagent
+Demo accounts are created by `seed_all` using `SEED_*` passwords from `.env`.
+Never ship demo credentials to production.
 
-# Non-interactive CLI flag mode:
-# Set AGENT_PASSWORD in your shell/.env first; never put a real password in docs or source.
-python manage.py createagent --username agent_master --email agent@example.com --password "$AGENT_PASSWORD" --name "Master Agent" --phone "+919876543210" --no-input
-```
+### 6. Run
 
-### 7. Run the Server
+Use Waitress for anything that talks to a shared/remote MySQL:
+
 ```bash
-# Recommended with a remote/shared MySQL (Hostinger):
-# waitress reuses a fixed pool of threads, so Django's persistent database
-# connections (CONN_MAX_AGE) are actually reused. `runserver` opens a new
-# MySQL connection per request and can exhaust the host's
-# max_connections_per_hour (500) within minutes.
 python serve.py
-
-# Wait for an exhausted hourly connection quota to reset, then start automatically:
-# (PowerShell example)
+# wait for an exhausted hourly connection quota, then start:
 $env:GAMING_SERVE_WAIT_DB='1'; python serve.py
-
-# Daphne ASGI Server (supports HTTP & WebSockets):
-daphne -b 127.0.0.1 -p 8000 config.asgi:application
-
-# Django development server (local DB only; not for shared/remote MySQL):
-python manage.py runserver 8000
 ```
 
----
+`manage.py runserver` opens a MySQL connection per request and will exhaust
+Hostinger's `max_connections_per_hour` (500). Daphne (`daphne config.asgi:application`)
+is only needed when WebSocket support must be served locally.
 
-## 📡 Complete API Reference
+## Security model
 
-All responses follow a uniform JSON schema:
-```json
-{
-  "success": true,
-  "message": "Human-readable status message",
-  "data": {}
-}
+- DRF defaults deny by default: `IsAuthenticated` + `MustChangePasswordGate`.
+- Role checks use `apps.accounts.permissions` (`IsAdminRole`,
+  `IsAdminOrManagerRole`, `IsAgentRole`, `IsAgentOrAdmin`).
+- Wallet owners are always derived from the JWT. No endpoint accepts a
+  username/mobile/agent ID to act on another account.
+- Game-session settle/complete/cancel and Matka declare/void are restricted to
+  admin/manager (or the trusted engine principal).
+- 500 responses never echo exception text; details are logged server-side.
+- Rate limits are scoped per endpoint group (login, forgot-password,
+  wallet balance, etc.). See `REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']`.
+
+## Tests
+
+```powershell
+$env:RUN_MAIN='true'
+.\venv\Scripts\python.exe manage.py test --settings=config.settings.test --noinput
 ```
 
-### 🔐 1. Authentication Endpoints
+Local development DB used by the suite: MySQL at `127.0.0.1:3307`
+(`gaming_db`, user `root`, empty password). Override with `GAMING_DB_*`.
 
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `POST` | `/api/agent/login/` | Agent login with username/email & password. Returns JWT tokens & profile. | Public (Throttled) |
-| `POST` | `/api/user/login/` | User login. Returns JWT tokens and `must_change_password` flag. | Public (Throttled) |
-| `POST` | `/api/user/change-password/` | Change password (`old_password`, `new_password`, `confirm_password`). Sets `must_change_password=False`. | Authenticated User |
-| `POST` | `/api/user/forgot-password/` | Submit `identifier` (username/email). Creates pending reset request & alerts agent. Always returns generic success. | Public (Throttled) |
-
-### 🛡️ 2. Agent Panel Endpoints (Agent JWT Required)
-
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `POST` | `/api/agent/users/` | Create a user under agent. Auto-generates random temporary password returned **ONCE**. | Authenticated Agent |
-| `GET` | `/api/agent/users/` | List downline users with `?search=<query>` and `?page=<num>` pagination. | Authenticated Agent |
-| `PATCH` | `/api/agent/users/<id>/status/` | Activate or deactivate downline user (`{"is_active": false}`). Deactivated users cannot log in. | Authenticated Agent |
-| `GET` | `/api/agent/notifications/` | View agent notifications ordered newest first (`-created_at`). | Authenticated Agent |
-| `GET` | `/api/agent/notifications/unread-count/` | Get total count of unread notifications for agent. | Authenticated Agent |
-| `PATCH` | `/api/agent/notifications/<id>/read/` | Mark a specific notification as read. | Authenticated Agent |
-| `GET` | `/api/agent/password-requests/` | List downline password reset requests. Filterable with `?status=pending`. | Authenticated Agent |
-| `POST` | `/api/agent/password-requests/<id>/reset/` | Generate new temporary password, return it **ONCE**, set `user.must_change_password=True`, mark request completed. | Authenticated Agent |
-
----
-
-## 🔒 Security Architecture
-
-1. **`MustChangePasswordGate`**:
-   - Registered globally and in DRF permissions.
-   - When `user.must_change_password == True`, immediately rejects any attempt to call protected endpoints (`HTTP 403 Forbidden`) with detail message: `"Password change required. You must change your temporary password before accessing any platform services."`
-   - Only `/api/user/change-password/`, `/api/accounts/token/refresh/`, and logout are permitted.
-2. **Strict Password Rules**:
-   - Minimum 8 characters.
-   - At least 1 uppercase letter, 1 lowercase letter, 1 number, and 1 special character.
-   - New password cannot equal the previous password.
-3. **Password Storage**:
-   - Passwords are **never** logged or stored in plain-text.
-   - Encrypted with PBKDF2-SHA256 (`make_password`).
-4. **Anti-Account Enumeration**:
-   - `/api/user/forgot-password/` returns identical HTTP 200 responses whether the account exists or not.
-5. **Cross-Agent Isolation**:
-   - All agent queries filter by `user_profile.agent == request.user`. Agent B cannot view, modify, or reset Agent A's users (`HTTP 403 / 404`).
-
----
-
-## 🔔 Real-Time WebSocket Notifications
-
-When an end-user submits a forgot-password request, the managing agent receives an immediate WebSocket push without polling:
-
-- **WebSocket URL**: `ws://127.0.0.1:8000/ws/notifications/?token=<agent_jwt_token>`
-- **Channel Group**: `agent_<agent_id>`
-- **Payload Example**:
-```json
-{
-  "type": "notification.message",
-  "notification": {
-    "id": 14,
-    "title": "Player Password Reset Request",
-    "message": "Player 'John Doe' (player_johndoe) has requested a password reset.",
-    "event_type": "PASSWORD_RESET_REQUEST",
-    "category": "ACCOUNT",
-    "data": {
-      "reference_id": "3",
-      "request_id": 3,
-      "user_id": 10,
-      "username": "player_johndoe"
-    },
-    "created_at": "2026-11-20T07:15:00Z"
-  }
-}
-```
-
----
-
-## 🧪 Testing & Verification
-
-Run the comprehensive automated test suite covering all 10 steps of the credentials lifecycle:
+Run schema checks before committing:
 
 ```bash
-# Run credentials flow test
-python manage.py test apps.accounts.tests_credentials_flow
-
-# Run entire backend test suite (218 passing tests)
-python manage.py test
+python manage.py check
+python manage.py makemigrations --check --dry-run
 ```
 
----
+CI (`.github/workflows/ci.yml`) runs both plus the test suite and `pip-audit`.
 
-## 📮 Postman Collection
+## Operations
 
-Import `AgentCredentialsSystem_postman_collection.json` into Postman. It contains pre-configured requests, environment variables, and automatic token propagation test scripts for all 12 endpoints.
+See [`docs/operations.md`](docs/operations.md) for backup/restore, migration
+safety, connection-quota handling and incident procedures.

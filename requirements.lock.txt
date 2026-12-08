@@ -1,0 +1,40 @@
+# Fully pinned transitive lock. Regenerate inside the project venv with:
+#   venv\Scripts\python.exe -m pip freeze > requirements.lock.txt
+# CI installs from this file for reproducible builds.
+asgiref==3.13.0
+attrs==26.1.0
+autobahn==26.11.1
+Automat==25.4.16
+cbor2==6.3.0
+cffi==2.1.1
+channels==4.3.2
+channels_redis==4.3.0
+constantly==23.10.4
+cryptography==50.0.2
+daphne==4.2.3
+Django==5.1.15
+django-cors-headers==4.9.0
+django-filter==25.1
+djangorestframework==3.17.2
+djangorestframework_simplejwt==5.5.1
+hyperlink==21.0.0
+idna==3.20
+Incremental==24.11.0
+msgpack==1.2.4
+packaging==26.3
+pillow==13.0.0
+pycparser==3.12
+PyJWT==2.15.1
+PyMySQL==1.2.4
+pyOpenSSL==26.4.0
+python-dotenv==1.2.4
+redis==8.1.0
+service-identity==26.1.0
+sqlparse==0.6.1
+Twisted==26.10.0
+txaio==26.6.1
+typing_extensions==4.16.0
+tzdata==2026.6
+ujson==6.1.0
+waitress==3.0.2
+zope.interface==8.7

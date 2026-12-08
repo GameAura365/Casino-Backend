@@ -1,37 +1,36 @@
+# Pinned production dependencies.
+# Full transitive lock (generated with `pip freeze`) lives in requirements.lock.txt.
+# Upgrade deliberately and run the test suite before bumping any pin.
+
 # Django Core
-Django>=5.0,<5.2
+Django==5.1.15
 
 # Django REST Framework & Authentication
-djangorestframework>=3.15.2
-djangorestframework-simplejwt>=5.3.1
+djangorestframework==3.17.2
+djangorestframework-simplejwt==5.5.1
 
 # CORS Headers
-django-cors-headers>=4.4.0
+django-cors-headers==4.9.0
 
 # Environment Variables Configuration
-python-decouple>=3.8
-python-dotenv>=1.0.1
+python-dotenv==1.2.4
 
 # Local MySQL driver (pure Python; no Windows C++ build tools needed)
-pymysql>=1.1.1
-cryptography>=43.0.0
-
-# Rate Limiting & Throttling
-django-ratelimit>=4.1.0
+PyMySQL==1.2.4
+cryptography==50.0.2
 
 # WSGI server with fixed worker threads (keeps MySQL connections reused so
 # Hostinger's per-hour connection cap is not exhausted by polling requests)
-waitress>=3.0
+waitress==3.0.2
 
 # Filtering and API Extensions
-django-filter>=24.3
+django-filter==25.1
 
 # Media and Image processing (profile avatars, game icons)
-Pillow>=10.4.0
+pillow==13.0.0
 
 # Real-Time WebSocket Notifications
-daphne>=4.0.0
-channels>=4.0.0
-channels-redis>=4.2.0
-redis>=4.6.0
-
+daphne==4.2.3
+channels==4.3.2
+channels-redis==4.3.0
+redis==8.1.0
