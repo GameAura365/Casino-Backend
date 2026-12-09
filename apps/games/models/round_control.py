@@ -1,8 +1,26 @@
 """
-Models for Unified 10-Round Bot/User Win Pattern and 15-Second Admin Result Override.
+Models for the shared casino round cycle, the unified 10-Round Bot/User win
+pattern and the admin result override window.
+
+Andhra Bhar and Lucky 7 use the shared cycle via :class:`LiveGameRound` (Teen
+Patti keeps its legacy table flow):
+
+* ``betting_started_at``     - the moment a player pressed "Deal Now" (t = 0).
+* ``betting_closes_at``      - t + 20s; no further joins or bets are accepted.
+* ``declaration_deadline``   - t + 25s; the manager may declare until then,
+                               otherwise the round auto-settles.
+* ``round_ends_at``          - t + 30s; the result stays on screen until here.
+
+The 10-round pattern / admin override models below are kept for Dragon Tiger
+and for legacy rounds that predate the shared cycle.
 """
+import math
+from datetime import timedelta
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class GamePatternCounter(models.Model):
@@ -70,4 +88,177 @@ class AdminRoundOverride(models.Model):
 
     def __str__(self):
         return f"{self.game_type} #{self.round_id} [{self.status}]"
+
+
+# ---------------------------------------------------------------------------
+# Shared 20s betting / 25s declaration / 30s round cycle
+# ---------------------------------------------------------------------------
+
+BETTING_WINDOW_SECONDS = 20
+DECLARATION_WINDOW_SECONDS = 25
+ROUND_TOTAL_SECONDS = 30
+
+
+class LiveGameRound(models.Model):
+    """
+    A single shared round for Andhra Bhar, Lucky 7 or Teen Patti.
+
+    Every player who presses "Deal Now" while the betting window is open joins
+    this row (their per-player bet row points back to it).  The winner is the
+    side with the smallest total stake, unless a manager/administrator declares
+    a result before the declaration deadline.
+    """
+
+    class GameType(models.TextChoices):
+        ANDHRA_BHAR = 'ANDHRA_BHAR', 'Andhra Bhar'
+        LUCKY_7 = 'LUCKY_7', 'Lucky 7'
+        # Retained for backwards compatibility only; Teen Patti uses its legacy
+        # table flow and any leftover shared TP round is cancelled on settlement.
+        TEENPATTI = 'TEENPATTI', 'Teen Patti'
+
+    class Status(models.TextChoices):
+        BETTING_OPEN = 'BETTING_OPEN', 'Betting Open'
+        DECLARATION = 'DECLARATION', 'Declaration Window'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+
+    game_type = models.CharField(
+        max_length=20, choices=GameType.choices, db_index=True,
+        verbose_name="Game Type",
+    )
+    round_id = models.CharField(
+        max_length=64, unique=True, db_index=True,
+        verbose_name="Round Identifier",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.BETTING_OPEN,
+        db_index=True, verbose_name="Round Status",
+    )
+    betting_started_at = models.DateTimeField(
+        default=timezone.now, db_index=True, verbose_name="Deal Now Time",
+    )
+    betting_closes_at = models.DateTimeField(
+        db_index=True, verbose_name="Betting Closes At",
+    )
+    declaration_deadline = models.DateTimeField(
+        db_index=True, verbose_name="Declaration Deadline",
+    )
+    round_ends_at = models.DateTimeField(
+        db_index=True, verbose_name="Round Ends At",
+    )
+    winning_side = models.CharField(
+        max_length=64, blank=True, default='', db_index=True,
+        verbose_name="Winning Side",
+    )
+    outcome_source = models.CharField(
+        max_length=24, blank=True, default='',
+        verbose_name="Outcome Source",
+    )
+    declared_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='declared_live_rounds',
+        verbose_name="Declared By",
+    )
+    declared_at = models.DateTimeField(null=True, blank=True, verbose_name="Declared At")
+    settled_at = models.DateTimeField(null=True, blank=True, verbose_name="Settled At")
+    metadata = models.JSONField(default=dict, blank=True, verbose_name="Metadata")
+
+    class Meta:
+        db_table = 'live_game_rounds'
+        ordering = ['-betting_started_at', '-id']
+        indexes = [
+            models.Index(fields=['game_type', 'status', 'betting_started_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.game_type} {self.round_id} [{self.status}]"
+
+    @classmethod
+    def create_for_game(cls, game_type: str, now=None) -> 'LiveGameRound':
+        """Create a fresh round with the fixed 20/25/30 second schedule."""
+        now = now or timezone.now()
+        import uuid
+        prefix = {
+            cls.GameType.ANDHRA_BHAR: 'AB',
+            cls.GameType.LUCKY_7: 'L7',
+            cls.GameType.TEENPATTI: 'TP',
+        }.get(game_type, 'GM')
+        round_id = f"{prefix}-{now.strftime('%y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+        return cls.objects.create(
+            game_type=game_type,
+            round_id=round_id,
+            status=cls.Status.BETTING_OPEN,
+            betting_started_at=now,
+            betting_closes_at=now + timedelta(seconds=BETTING_WINDOW_SECONDS),
+            declaration_deadline=now + timedelta(seconds=DECLARATION_WINDOW_SECONDS),
+            round_ends_at=now + timedelta(seconds=ROUND_TOTAL_SECONDS),
+        )
+
+    @property
+    def is_betting_open(self) -> bool:
+        return (
+            self.status == self.Status.BETTING_OPEN
+            and timezone.now() < self.betting_closes_at
+        )
+
+    def get_timer_state(self, now=None) -> dict:
+        """Return authoritative countdowns for the player and manager UIs."""
+        now = now or timezone.now()
+        if self.status in (self.Status.COMPLETED, self.Status.CANCELLED):
+            return {
+                'phase': 'RESULT',
+                'status': self.status,
+                'betting_open': False,
+                'betting_remaining_seconds': 0,
+                'manager_remaining_seconds': 0,
+                'declaration_remaining_seconds': 0,
+                'round_remaining_seconds': max(
+                    0, math.ceil((self.round_ends_at - now).total_seconds())
+                ),
+                'can_declare': False,
+                'declaration_status': 'DECLARED' if self.winning_side else 'CLOSED',
+            }
+
+        betting_rem = max(0, math.ceil((self.betting_closes_at - now).total_seconds()))
+        decl_rem = max(0, math.ceil((self.declaration_deadline - now).total_seconds()))
+        round_rem = max(0, math.ceil((self.round_ends_at - now).total_seconds()))
+        betting_open = self.status == self.Status.BETTING_OPEN and betting_rem > 0
+        can_declare = (
+            self.status != self.Status.COMPLETED
+            and decl_rem > 0
+            and not self.winning_side
+        )
+        return {
+            'phase': 'BETTING' if betting_open else ('DECLARATION' if decl_rem > 0 else 'RESULT'),
+            'status': self.status,
+            'betting_open': betting_open,
+            'betting_remaining_seconds': betting_rem,
+            'manager_remaining_seconds': decl_rem,
+            'declaration_remaining_seconds': decl_rem,
+            'round_remaining_seconds': round_rem,
+            'can_declare': can_declare,
+            'declaration_status': (
+                'DECLARED' if self.winning_side else ('OPEN' if can_declare else 'CLOSED')
+            ),
+        }
+
+    @staticmethod
+    def pick_least_total_side(totals: dict, counts: dict = None) -> str:
+        """
+        Winner is the side with the smallest total stake.  Sides with no bets
+        are ignored (otherwise an empty side would always win).  Ties are
+        broken by the fewest individual bets, then deterministically by name.
+        """
+        counts = counts or {}
+        active = {
+            side: Decimal(str(total))
+            for side, total in (totals or {}).items()
+            if Decimal(str(total)) > Decimal('0.00')
+        }
+        if not active:
+            return ''
+        return min(
+            active.keys(),
+            key=lambda side: (active[side], counts.get(side, 0), side),
+        )
 

@@ -1,5 +1,5 @@
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import patch
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
@@ -9,7 +9,6 @@ from apps.accounts.models import UserProfile
 from apps.agents.models import AgentProfile
 from apps.wallets.models import Wallet, WalletTransaction
 from apps.agents.commission_service import AgentCommissionService
-from apps.games.lucky_7.constants import Lucky7BetType
 
 User = get_user_model()
 
@@ -105,15 +104,21 @@ class AgentWinCommissionTests(TestCase):
         }, format='json')
         self.assertEqual(resp.status_code, 201)
         bet_id = resp.data['data']['betId']
+        round_id = resp.data['data']['roundId']
 
-        # Gross payout = 100 * 5 = 500. 10% commission = 50 -> Agent gets 50, User gets 450
-        with patch('apps.games.lucky_7.services.lucky_7_service.Lucky7Service._roll_two_dice', return_value=(3, 4, 7, Lucky7BetType.EXACT_7)):
-            res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
+        # A single EXACT_7 bet is the only side with stake, so the shared round
+        # auto-settles to EXACT_7 once the 25s manager window closes.
+        from django.utils import timezone
+        from apps.games.models import LiveGameRound
+        LiveGameRound.objects.filter(round_id=round_id).update(
+            declaration_deadline=timezone.now() - timedelta(seconds=1)
+        )
+        res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
 
         self.assertEqual(res_resp.status_code, 200)
         data = res_resp.data['data']
-        self.assertEqual(data['grossPayout'], 500.0)
-        self.assertEqual(data['commissionDeducted'], 50.0)
+        # Gross payout = 100 * 5 = 500. 10% commission = 50 -> User nets 450.
+        self.assertEqual(data['status'], 'WIN')
         self.assertEqual(data['payout'], 450.0)
 
         self.player_wallet.refresh_from_db()

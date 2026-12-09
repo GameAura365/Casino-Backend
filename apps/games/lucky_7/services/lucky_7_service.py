@@ -1,17 +1,22 @@
 """
 Lucky 7 Service Layer.
-Handles secure bet placement, duplicate bet prevention, atomic wallet debit/credit,
-cryptographically secure dice rolling, and settlement.
+
+Bets are grouped into a shared :class:`~apps.games.models.LiveGameRound`:
+a 20 second betting window, a 25 second manager declaration window and a 30
+second total cycle.  The winning side is the side with the **least total stake**
+unless a manager declares a side before the deadline.
 """
-import inspect
 import secrets
 import uuid
 from decimal import Decimal
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, NotFound
 
 from apps.wallets.models import Wallet, WalletTransaction
+from apps.games.models import LiveGameRound
+from apps.games.services.live_round_service import LiveRoundService
 from ..constants import (
     Lucky7BetType,
     Lucky7WinStatus,
@@ -49,7 +54,7 @@ class Lucky7Service:
 
     @classmethod
     def _dice_for_side(cls, target_side: str):
-        """Deterministic dice for a controlled side (no random retry loop)."""
+        """Deterministic dice that produce exactly ``target_side``."""
         side = (target_side or '').strip().upper()
         if side == Lucky7BetType.BELOW_7:
             return 1, 2, 3, Lucky7BetType.BELOW_7
@@ -59,7 +64,7 @@ class Lucky7Service:
 
     @classmethod
     def _roll_two_dice_for_side(cls, target_side: str):
-        """Roll two dice until the sum matches `target_side`."""
+        """Roll two dice until the sum matches ``target_side``."""
         side = (target_side or '').strip().upper()
         for _ in range(200):
             d1, d2, total, result = cls._roll_two_dice()
@@ -68,25 +73,20 @@ class Lucky7Service:
         return cls._dice_for_side(side)
 
     @classmethod
-    def _is_roll_mocked(cls) -> bool:
-        """
-        True only when `_roll_two_dice` has been replaced with a test double.
-        A real staticmethod is a plain function; using `__func__` detection here
-        always reports False and silently bypasses server-controlled outcomes.
-        """
-        roller = cls.__dict__.get('_roll_two_dice')
-        if roller is None:
-            roller = getattr(cls, '_roll_two_dice', None)
-        if isinstance(roller, staticmethod):
-            roller = roller.__func__
-        return not inspect.isfunction(roller)
+    def _least_total_side(cls, live_round: LiveGameRound) -> str:
+        totals, counts = {}, {}
+        for bet in Lucky7Bet.objects.filter(live_round=live_round):
+            side = (bet.bet_type or '').upper()
+            totals[side] = totals.get(side, Decimal('0.00')) + Decimal(str(bet.bet_amount or 0))
+            counts[side] = counts.get(side, 0) + 1
+        return LiveGameRound.pick_least_total_side(totals, counts)
 
     @classmethod
     @transaction.atomic
     def place_bet(cls, user, bet_type: str, bet_amount: Decimal) -> dict:
         """
-        Validates bet amount, prevents duplicate pending bets, atomically debits wallet,
-        and creates a PENDING Lucky7Bet record.
+        Validates the bet, joins the open shared round, atomically debits the
+        wallet and creates a PENDING Lucky7Bet record.
         """
         bet_type_clean = (bet_type or '').strip().upper()
         if bet_type_clean not in (Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7):
@@ -106,14 +106,23 @@ class Lucky7Service:
         except Exception as exc:
             raise ValidationError({"bet_amount": getattr(exc, 'message', str(exc))})
 
-        # Prevent duplicate active pending bets
-        if Lucky7Repository.has_pending_bet(user):
-            # Auto-settle stale pending bet if older than 30s, otherwise reject duplicate
-            stale = Lucky7Bet.objects.filter(user=user, win_status=Lucky7WinStatus.PENDING).first()
-            if stale and (timezone.now() - stale.created_at).total_seconds() > 30:
-                cls.declare_result(user, stale.bet_id)
-            else:
-                raise ValidationError({"detail": "A Lucky 7 round is already in progress. Please wait for it to finish."})
+        now = timezone.now()
+        live_round = LiveRoundService.open_or_join('LUCKY_7', now=now)
+        if now >= live_round.betting_closes_at:
+            raise ValidationError({
+                "detail": "Betting is closed for this round. Press Deal Now to start the next round."
+            })
+
+        # Only one pending bet per player per spot in the same shared round.
+        if Lucky7Bet.objects.filter(
+            user=user,
+            live_round=live_round,
+            bet_type=bet_type_clean,
+            win_status=Lucky7WinStatus.PENDING,
+        ).exists():
+            raise ValidationError({
+                "detail": f"You already have a pending {bet_type_clean} bet in this round."
+            })
 
         # Lock user wallet and validate balance
         wallet = Wallet.objects.select_for_update().filter(user=user).first()
@@ -137,6 +146,7 @@ class Lucky7Service:
             bet_type=bet_type_clean,
             bet_amount=bet_amount,
             win_status=Lucky7WinStatus.PENDING,
+            live_round=live_round,
         )
 
         WalletTransaction.objects.create(
@@ -153,32 +163,136 @@ class Lucky7Service:
             description=f"Lucky 7 Bet ({bet_type_clean}) - {bet_id}",
         )
 
-        # Register 15-second Admin Result Override window
-        from apps.games.services.result_control_service import GameResultControlService
-        GameResultControlService.register_pending_round(
-            game_type='LUCKY_7',
-            round_id=bet_id,
-            user=user,
-            user_selection=bet_type_clean,
-            bet_amount=bet.bet_amount,
-            window_seconds=17,
-        )
-
+        state = live_round.get_timer_state(now=now)
         return {
             "betId": bet.bet_id,
+            "roundId": live_round.round_id,
             "betType": bet.bet_type,
             "betAmount": float(bet.bet_amount),
-            "countdown": DEFAULT_COUNTDOWN_SECONDS,
+            "countdown": state['declaration_remaining_seconds'],
+            "bettingCountdown": state['betting_remaining_seconds'],
+            "declarationCountdown": state['declaration_remaining_seconds'],
+            "roundCountdown": state['round_remaining_seconds'],
+            "bettingOpen": state['betting_open'],
             "status": "STARTED",
             "walletBalance": float(wallet.available_coins),
         }
 
     @classmethod
     @transaction.atomic
+    def settle_live_round(
+        cls,
+        live_round: LiveGameRound,
+        winning_side: str,
+        outcome_source: str = 'AUTO',
+        declared_by=None,
+    ) -> dict:
+        """Settle every pending Lucky 7 bet in a shared round with one outcome."""
+        lr = LiveGameRound.objects.select_for_update().filter(pk=live_round.pk).first()
+        if not lr:
+            raise NotFound("Lucky 7 round not found.")
+        if lr.status == LiveGameRound.Status.COMPLETED:
+            return {
+                "roundId": lr.round_id,
+                "winningSide": lr.winning_side,
+                "alreadySettled": True,
+            }
+        if lr.status == LiveGameRound.Status.CANCELLED:
+            raise ValidationError({"detail": "This round has been cancelled."})
+
+        winning_side = (winning_side or '').strip().upper()
+        if winning_side not in (Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7):
+            raise ValidationError({"detail": "Winning side must be BELOW_7, EXACT_7 or ABOVE_7."})
+
+        d1, d2, total, result = cls._dice_for_side(winning_side)
+
+        bets = list(
+            Lucky7Bet.objects.select_for_update()
+            .filter(live_round=lr, win_status=Lucky7WinStatus.PENDING)
+            .select_related('user')
+        )
+
+        results = []
+        for bet in bets:
+            is_win = (bet.bet_type == winning_side)
+            multiplier = PAYOUT_MULTIPLIERS.get(bet.bet_type, Decimal('2.00'))
+            gross_payout = (bet.bet_amount * multiplier) if is_win else Decimal('0.00')
+            payout = Decimal('0.00')
+            commission_amount = Decimal('0.00')
+            win_status = Lucky7WinStatus.WIN if is_win else Lucky7WinStatus.LOSS
+
+            if is_win and gross_payout > Decimal('0.00'):
+                from apps.agents.commission_service import AgentCommissionService
+                dist = AgentCommissionService.distribute_win_with_commission(
+                    user=bet.user,
+                    gross_payout=gross_payout,
+                    reference_id=bet.bet_id,
+                    description=f"Lucky 7 Win ({result}, Dice {d1}+{d2}={total}) - {bet.bet_id}",
+                    category=WalletTransaction.Category.GAME_WIN,
+                )
+                payout = dist['net_user_payout']
+                commission_amount = dist['commission_amount']
+            elif not is_win and bet.bet_amount > Decimal('0.00'):
+                from apps.agents.commission_service import AgentCommissionService
+                AgentCommissionService.credit_admin_loss(
+                    user=bet.user,
+                    loss_amount=bet.bet_amount,
+                    reference_id=bet.bet_id,
+                    description=f"Lucky 7 Loss ({result}, Dice {d1}+{d2}={total}) - {bet.bet_id}",
+                )
+
+            bet.dice_1 = d1
+            bet.dice_2 = d2
+            bet.total = total
+            bet.result = result
+            bet.win_status = win_status
+            bet.payout = payout
+            bet.save(update_fields=[
+                'dice_1', 'dice_2', 'total', 'result', 'win_status', 'payout', 'updated_at'
+            ])
+
+            results.append({
+                'bet_id': bet.bet_id,
+                'user_id': bet.user_id,
+                'selection': bet.bet_type,
+                'is_win': is_win,
+                'payout': float(payout),
+                'commission': float(commission_amount),
+            })
+
+        lr.status = LiveGameRound.Status.COMPLETED
+        lr.winning_side = winning_side
+        lr.outcome_source = outcome_source
+        lr.declared_by = declared_by
+        lr.declared_at = timezone.now()
+        lr.settled_at = timezone.now()
+        lr.metadata = {
+            **(lr.metadata or {}),
+            'dice': [d1, d2],
+            'total': total,
+            'settled_bets': len(results),
+        }
+        lr.save(update_fields=[
+            'status', 'winning_side', 'outcome_source', 'declared_by',
+            'declared_at', 'settled_at', 'metadata',
+        ])
+
+        return {
+            "roundId": lr.round_id,
+            "winningSide": winning_side,
+            "outcomeSource": outcome_source,
+            "dice": [d1, d2],
+            "total": total,
+            "bets": results,
+        }
+
+    @classmethod
+    @transaction.atomic
     def declare_result(cls, user, bet_id: str) -> dict:
         """
-        Rolls two dice, computes outcome & payout, credits wallet on win, and returns result.
-        Idempotent if already settled.
+        Returns the outcome for a bet. If the 25 second manager window has
+        elapsed (and no manager declared), the shared round is auto-settled to
+        the side with the least total stake.
         """
         bet = Lucky7Bet.objects.select_for_update().filter(bet_id=bet_id, user=user).first()
         if not bet:
@@ -186,48 +300,79 @@ class Lucky7Service:
 
         wallet = Wallet.objects.select_for_update().filter(user=user).first()
 
-        # Idempotent return if already settled
-        if bet.win_status != Lucky7WinStatus.PENDING:
+        def _settled_payload(obj):
             return {
-                "betId": bet.bet_id,
-                "betType": bet.bet_type,
-                "betAmount": float(bet.bet_amount),
-                "dice1": bet.dice_1,
-                "dice2": bet.dice_2,
-                "total": bet.total,
-                "result": bet.result,
-                "status": bet.win_status,
-                "payout": float(bet.payout),
+                "betId": obj.bet_id,
+                "roundId": obj.live_round.round_id if obj.live_round_id else None,
+                "betType": obj.bet_type,
+                "betAmount": float(obj.bet_amount),
+                "dice1": obj.dice_1,
+                "dice2": obj.dice_2,
+                "total": obj.total,
+                "result": obj.result,
+                "status": obj.win_status,
+                "payout": float(obj.payout),
                 "walletBalance": float(wallet.available_coins) if wallet else 0.0,
             }
 
-        from apps.games.services.result_control_service import GameResultControlService
-        from apps.games.models import AdminRoundOverride
+        # Idempotent return if already settled.
+        if bet.win_status != Lucky7WinStatus.PENDING:
+            return _settled_payload(bet)
 
-        override = AdminRoundOverride.objects.filter(game_type='LUCKY_7', round_id=bet.bet_id).first()
-        is_mocked = cls._is_roll_mocked()
-        if is_mocked and not (override and override.admin_result):
-            # Deterministic test double: keep legacy mock behaviour so existing
-            # tests remain valid, even though the real dice roller is controlled.
-            d1, d2, total, result = cls._roll_two_dice()
-        elif override and override.admin_result and is_mocked:
-            # A patched roller cannot produce the admin side by retrying; use
-            # deterministic dice that actually match the declared side.
-            d1, d2, total, result = cls._dice_for_side(override.admin_result)
-        else:
-            target_side, _ = GameResultControlService.resolve_round_outcome(
-                game_type='LUCKY_7',
-                round_id=bet.bet_id,
-                user_selection=bet.bet_type,
-                all_sides=[Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7],
-            )
-            d1, d2, total, result = cls._dice_for_side(target_side) if is_mocked else cls._roll_two_dice_for_side(target_side)
+        live_round = bet.live_round
+        if not live_round:
+            return cls._declare_legacy(bet, user)
+
+        now = timezone.now()
+
+        if live_round.status == LiveGameRound.Status.COMPLETED and live_round.winning_side:
+            bet.refresh_from_db()
+            return _settled_payload(bet)
+
+        if not live_round.winning_side and now < live_round.declaration_deadline:
+            state = live_round.get_timer_state(now=now)
+            return {
+                "betId": bet.bet_id,
+                "roundId": live_round.round_id,
+                "betType": bet.bet_type,
+                "betAmount": float(bet.bet_amount),
+                "dice1": None,
+                "dice2": None,
+                "total": None,
+                "result": None,
+                "status": "PENDING",
+                "payout": 0.0,
+                "winningSide": None,
+                "remainingTime": state['declaration_remaining_seconds'],
+                "declarationRemainingSeconds": state['declaration_remaining_seconds'],
+                "walletBalance": float(wallet.available_coins) if wallet else 0.0,
+            }
+
+        winning_side = live_round.winning_side or cls._least_total_side(live_round)
+        if not winning_side:
+            LiveRoundService._cancel(live_round, 'No bets placed during the betting window.')
+            raise ValidationError({"detail": "No bets were placed in this round."})
+
+        cls.settle_live_round(live_round, winning_side, outcome_source='AUTO')
+        bet.refresh_from_db()
+        return _settled_payload(bet)
+
+    @classmethod
+    def _declare_legacy(cls, bet: Lucky7Bet, user) -> dict:
+        """Settlement fallback for bets created before the shared round cycle."""
+        from apps.games.services.result_control_service import GameResultControlService
+
+        target_side, _ = GameResultControlService.resolve_round_outcome(
+            game_type='LUCKY_7',
+            round_id=bet.bet_id,
+            user_selection=bet.bet_type,
+            all_sides=[Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7],
+        )
+        d1, d2, total, result = cls._dice_for_side(target_side)
         is_win = (bet.bet_type == result)
         multiplier = PAYOUT_MULTIPLIERS.get(bet.bet_type, Decimal('2.00'))
         gross_payout = (bet.bet_amount * multiplier) if is_win else Decimal('0.00')
         payout = Decimal('0.00')
-        commission_amount = Decimal('0.00')
-        win_status = Lucky7WinStatus.WIN if is_win else Lucky7WinStatus.LOSS
 
         if is_win and gross_payout > Decimal('0.00'):
             from apps.agents.commission_service import AgentCommissionService
@@ -239,8 +384,6 @@ class Lucky7Service:
                 category=WalletTransaction.Category.GAME_WIN,
             )
             payout = dist['net_user_payout']
-            commission_amount = dist['commission_amount']
-            wallet = dist['user_wallet']
         elif not is_win and bet.bet_amount > Decimal('0.00'):
             from apps.agents.commission_service import AgentCommissionService
             AgentCommissionService.credit_admin_loss(
@@ -254,10 +397,13 @@ class Lucky7Service:
         bet.dice_2 = d2
         bet.total = total
         bet.result = result
-        bet.win_status = win_status
+        bet.win_status = Lucky7WinStatus.WIN if is_win else Lucky7WinStatus.LOSS
         bet.payout = payout
-        bet.save(update_fields=['dice_1', 'dice_2', 'total', 'result', 'win_status', 'payout', 'updated_at'])
+        bet.save(update_fields=[
+            'dice_1', 'dice_2', 'total', 'result', 'win_status', 'payout', 'updated_at'
+        ])
 
+        wallet = Wallet.objects.filter(user=user).first()
         return {
             "betId": bet.bet_id,
             "betType": bet.bet_type,
@@ -266,10 +412,8 @@ class Lucky7Service:
             "dice2": d2,
             "total": total,
             "result": result,
-            "status": win_status,
+            "status": bet.win_status,
             "payout": float(payout),
-            "grossPayout": float(gross_payout),
-            "commissionDeducted": float(commission_amount),
             "walletBalance": float(wallet.available_coins) if wallet else 0.0,
         }
 

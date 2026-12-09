@@ -25,6 +25,15 @@ class AndhraBharGameRound(BaseModel):
         db_index=True,
         verbose_name="Game Identifier"
     )
+    live_round = models.ForeignKey(
+        'games.LiveGameRound',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='andhra_bhar_bets',
+        db_index=True,
+        verbose_name="Shared Live Round"
+    )
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,

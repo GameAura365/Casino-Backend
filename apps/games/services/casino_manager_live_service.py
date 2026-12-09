@@ -1,16 +1,23 @@
 """
 Unified Casino Manager Live Engines Service.
-Provides real-time synchronized round state across Dragon Tiger, Andar Bahar, Lucky 7,
-Teen Patti, and Rummy directly from MySQL:
-- User Game Room Total Time: 20 seconds
-- Manager Start Delay: 2 seconds after round start before appearing/opening in Manager Panel
-- Manager Declaration Window: 15 seconds (t = 2s .. 17s)
-- Side-wise live bet coin totals & individual user bets
-- Manager result declaration persisted to DB and returned to User Portal
+
+Provides real-time synchronized round state across Dragon Tiger, Andar Bahar,
+Lucky 7, Teen Patti and Rummy directly from MySQL.
+
+Andar Bahar and Lucky 7 use the shared
+:class:`~apps.games.models.LiveGameRound` cycle; Teen Patti and Rummy keep their
+legacy table flow:
+
+* ``t = 0``  Deal Now opens the round.
+* ``t = 20`` Betting closes.
+* ``t = 25`` Manager declaration deadline (auto-settle after this).
+* ``t = 30`` Result stays on screen until here.
+
+The manager panel receives the authoritative 25 second countdown plus the live
+side/player stake totals so it can declare a winner before the deadline.
 """
 import math
 from datetime import timedelta
-from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from django.db import transaction
@@ -27,8 +34,15 @@ from apps.games.dragon_tiger.models import DragonTigerBet, DragonTigerRoom, Drag
 from apps.games.dragon_tiger.services import DragonTigerSyncService
 from apps.games.andhra_bhar.models import AndhraBharGameRound
 from apps.games.lucky_7.models import Lucky7Bet
-from apps.games.models import AdminRoundOverride, Game
-from apps.games.services.result_control_service import GameResultControlService
+from apps.games.models import (
+    AdminRoundOverride,
+    LiveGameRound,
+    BETTING_WINDOW_SECONDS,
+    DECLARATION_WINDOW_SECONDS,
+    ROUND_TOTAL_SECONDS,
+)
+from apps.games.services.live_round_service import LiveRoundService
+from apps.games.models import Game
 from apps.games.teenpatti.models import TeenPattiRoom
 from apps.games.rummy.models import RummyRoom
 from core.exceptions import EntityNotFoundException, ValidationException
@@ -74,7 +88,7 @@ DISPLAY_WINNER_LABELS = {
 
 
 def _compute_window_timing(started_at, now) -> Dict[str, Any]:
-    """Compute 2s start delay, 15s manager window, and 20s user room timer."""
+    """Legacy Dragon Tiger timing: 2s start delay, 15s manager window, 20s room timer."""
     elapsed = (now - started_at).total_seconds()
     user_rem = min(GAME_TIMER_SECONDS, max(0, math.ceil(GAME_TIMER_SECONDS - elapsed)))
     visible_in_manager = elapsed >= DEAL_NOW_COUNTDOWN_SECONDS
@@ -101,6 +115,8 @@ class CasinoManagerLiveEngineService:
     @classmethod
     def get_live_engines(cls) -> List[Dict[str, Any]]:
         now = timezone.now()
+        # Lazily settle any shared round whose 25 second window has elapsed.
+        LiveRoundService.settle_if_due(now=now)
         return [
             cls._build_dragon_tiger_engine(now),
             cls._build_teen_patti_engine(),
@@ -115,6 +131,195 @@ class CasinoManagerLiveEngineService:
         if g:
             return float(g.min_entry_coins), float(g.max_entry_coins)
         return default_min, default_max
+
+    # ------------------------------------------------------------------
+    # Shared-round helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _shared_engine_defaults(game_id: str, title: str, round_label: str,
+                                min_bet: float, max_bet: float):
+        return {
+            'kind': 'live',
+            'id': game_id,
+            'title': title,
+            'phase': 'RESULT',
+            'liveDurationSeconds': DECLARATION_WINDOW_SECONDS,
+            'resultDurationSeconds': ROUND_TOTAL_SECONDS - DECLARATION_WINDOW_SECONDS,
+            'initialSecondsLeft': 0,
+            'secondsLeft': 0,
+            'userSecondsLeft': 0,
+            'userTotalSeconds': ROUND_TOTAL_SECONDS,
+            'visibleInManager': True,
+            'canDeclare': False,
+            'roundId': round_label,
+            'backendRoundId': None,
+            'minBet': min_bet,
+            'maxBet': max_bet,
+            'spotBets': [],
+            'userBets': [],
+            'lastDeclaredWinner': None,
+        }
+
+    @classmethod
+    def _build_andar_bahar_engine(cls, now) -> Dict[str, Any]:
+        min_bet, max_bet = cls._get_game_bounds(['andar-bahar', 'andhar-bahar', 'andhra_bhar'], 10.0, 50000.0)
+        lr = LiveRoundService.current_round('ANDHRA_BHAR', now=now)
+
+        base = cls._shared_engine_defaults(
+            'andar-bahar', 'Andar Bahar', '#AB-READY', min_bet, max_bet
+        )
+        base.update({
+            'platformRakePercent': 2.5,
+            'multipliers': [
+                {'label': 'Andar', 'ratio': '1:1'},
+                {'label': 'Bahar', 'ratio': '1:1'},
+            ],
+            'spotBets': [
+                {'spot': 'Andar', 'betsCount': 0, 'totalCoins': 0.0},
+                {'spot': 'Bahar', 'betsCount': 0, 'totalCoins': 0.0},
+            ],
+        })
+        if not lr:
+            return base
+
+        state = lr.get_timer_state(now=now)
+        base['roundId'] = lr.round_id
+        base['backendRoundId'] = lr.round_id
+        base['userSecondsLeft'] = state['betting_remaining_seconds']
+        base['spotBets'] = cls._ab_spot_bets(lr)
+
+        if lr.status == LiveGameRound.Status.COMPLETED:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+            base['lastDeclaredWinner'] = DISPLAY_WINNER_LABELS.get(lr.winning_side, lr.winning_side or None)
+        elif state['can_declare']:
+            base['phase'] = 'LIVE'
+            base['secondsLeft'] = state['declaration_remaining_seconds']
+            base['canDeclare'] = True
+        else:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+
+        base['userBets'] = [
+            {
+                'userId': r.user_id,
+                'username': r.user.username,
+                'selection': DISPLAY_WINNER_LABELS.get((r.selected_side or '').upper(), r.selected_side),
+                'amount': float(r.bet_amount or 0),
+                'createdAt': r.created_at.isoformat(),
+            }
+            for r in AndhraBharGameRound.objects.filter(live_round=lr).select_related('user').order_by('created_at')
+        ]
+        return base
+
+    @staticmethod
+    def _ab_spot_bets(lr) -> List[Dict[str, Any]]:
+        totals = {
+            'ANDHRA': {'betsCount': 0, 'totalCoins': 0.0},
+            'BHAR': {'betsCount': 0, 'totalCoins': 0.0},
+        }
+        for r in AndhraBharGameRound.objects.filter(live_round=lr):
+            side = (r.selected_side or '').upper()
+            if side in totals:
+                totals[side]['betsCount'] += 1
+                totals[side]['totalCoins'] += float(r.bet_amount or 0)
+        return [
+            {'spot': 'Andar', 'betsCount': totals['ANDHRA']['betsCount'], 'totalCoins': totals['ANDHRA']['totalCoins']},
+            {'spot': 'Bahar', 'betsCount': totals['BHAR']['betsCount'], 'totalCoins': totals['BHAR']['totalCoins']},
+        ]
+
+    @classmethod
+    def _build_lucky_7_engine(cls, now) -> Dict[str, Any]:
+        min_bet, max_bet = cls._get_game_bounds(['lucky-7', 'lucky_7', 'lucky7'], 10.0, 50000.0)
+        lr = LiveRoundService.current_round('LUCKY_7', now=now)
+
+        base = cls._shared_engine_defaults(
+            'lucky-7', 'Lucky 7', '#L7-READY', min_bet, max_bet
+        )
+        base.update({
+            'platformRakePercent': 0,
+            'multipliers': [
+                {'label': '7 Down', 'ratio': '1:1'},
+                {'label': '7 Up', 'ratio': '1:1'},
+                {'label': 'Exact 7', 'ratio': '1:7'},
+            ],
+            'spotBets': [
+                {'spot': '7 Down', 'betsCount': 0, 'totalCoins': 0.0},
+                {'spot': '7 Up', 'betsCount': 0, 'totalCoins': 0.0},
+                {'spot': 'Exact 7', 'betsCount': 0, 'totalCoins': 0.0},
+            ],
+        })
+        if not lr:
+            return base
+
+        state = lr.get_timer_state(now=now)
+        base['roundId'] = lr.round_id
+        base['backendRoundId'] = lr.round_id
+        base['userSecondsLeft'] = state['betting_remaining_seconds']
+        base['spotBets'] = cls._l7_spot_bets(lr)
+
+        if lr.status == LiveGameRound.Status.COMPLETED:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+            base['lastDeclaredWinner'] = DISPLAY_WINNER_LABELS.get(lr.winning_side, lr.winning_side or None)
+        elif state['can_declare']:
+            base['phase'] = 'LIVE'
+            base['secondsLeft'] = state['declaration_remaining_seconds']
+            base['canDeclare'] = True
+        else:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+
+        base['userBets'] = [
+            {
+                'userId': b.user_id,
+                'username': b.user.username,
+                'selection': DISPLAY_WINNER_LABELS.get((b.bet_type or '').upper(), b.bet_type),
+                'amount': float(b.bet_amount or 0),
+                'createdAt': b.created_at.isoformat(),
+            }
+            for b in Lucky7Bet.objects.filter(live_round=lr).select_related('user').order_by('created_at')
+        ]
+        return base
+
+    @staticmethod
+    def _l7_spot_bets(lr) -> List[Dict[str, Any]]:
+        totals = {
+            'BELOW_7': {'betsCount': 0, 'totalCoins': 0.0},
+            'ABOVE_7': {'betsCount': 0, 'totalCoins': 0.0},
+            'EXACT_7': {'betsCount': 0, 'totalCoins': 0.0},
+        }
+        for b in Lucky7Bet.objects.filter(live_round=lr):
+            side = (b.bet_type or '').upper()
+            if side in totals:
+                totals[side]['betsCount'] += 1
+                totals[side]['totalCoins'] += float(b.bet_amount or 0)
+        return [
+            {'spot': '7 Down', 'betsCount': totals['BELOW_7']['betsCount'], 'totalCoins': totals['BELOW_7']['totalCoins']},
+            {'spot': '7 Up', 'betsCount': totals['ABOVE_7']['betsCount'], 'totalCoins': totals['ABOVE_7']['totalCoins']},
+            {'spot': 'Exact 7', 'betsCount': totals['EXACT_7']['betsCount'], 'totalCoins': totals['EXACT_7']['totalCoins']},
+        ]
+
+    @classmethod
+    def _build_teen_patti_engine(cls) -> Dict[str, Any]:
+        min_bet, max_bet = cls._get_game_bounds(['teen-patti', 'teen-patti-master', 'teenpatti'], 50.0, 25000.0)
+        tp_room = TeenPattiRoom.objects.order_by('id').first()
+        boot = float(tp_room.boot_amount) if tp_room else 100.0
+        return {
+            'kind': 'table',
+            'id': 'teen-patti-master',
+            'title': 'Teen Patti Master',
+            'timerSeconds': 25,
+            'minBet': min_bet,
+            'maxBet': max_bet,
+            'platformRakePercent': 5,
+            'tableBootStake': boot,
+            'multipliers': [{'label': 'Winner', 'ratio': '1:1'}],
+        }
 
     @classmethod
     def _build_dragon_tiger_engine(cls, now) -> Dict[str, Any]:
@@ -249,234 +454,6 @@ class CasinoManagerLiveEngineService:
         }
 
     @classmethod
-    def _build_andar_bahar_engine(cls, now) -> Dict[str, Any]:
-        min_bet, max_bet = cls._get_game_bounds(['andar-bahar', 'andhar-bahar', 'andhra_bhar'], 10.0, 50000.0)
-        cutoff = now - timedelta(seconds=GAME_TIMER_SECONDS + 5)
-        active_rounds = list(
-            AndhraBharGameRound.objects
-            .filter(game_status='STARTED', created_at__gte=cutoff)
-            .select_related('user')
-            .order_by('-created_at')
-        )
-        recent_completed = None
-        if not active_rounds:
-            recent_completed = (
-                AndhraBharGameRound.objects
-                .filter(game_status='COMPLETED', updated_at__gte=now - timedelta(seconds=10))
-                .select_related('user')
-                .order_by('-updated_at')
-                .first()
-            )
-
-        phase = 'RESULT'
-        seconds_left = 0
-        user_seconds_left = 0
-        can_declare = False
-        visible_in_manager = False
-        round_label = '#AB-READY'
-        backend_round_id = None
-        last_winner = None
-        spot_map = {'ANDHRA': {'count': 0, 'coins': 0.0}, 'BHAR': {'count': 0, 'coins': 0.0}}
-        user_bets: List[Dict[str, Any]] = []
-
-        if active_rounds:
-            anchor = active_rounds[0]
-            round_label = anchor.game_id
-            backend_round_id = anchor.game_id
-            timing = _compute_window_timing(anchor.created_at, now)
-            visible_in_manager = timing['visible_in_manager']
-            user_seconds_left = timing['user_remaining_seconds']
-
-            override = AdminRoundOverride.objects.filter(game_type='ANDHRA_BHAR', round_id=anchor.game_id).first()
-            if override and override.admin_result:
-                last_winner = DISPLAY_WINNER_LABELS.get(override.admin_result, override.admin_result)
-
-            if visible_in_manager:
-                if timing['in_declare_window'] and not last_winner:
-                    phase = 'LIVE'
-                    seconds_left = timing['manager_remaining_seconds']
-                    can_declare = True
-                else:
-                    phase = 'RESULT'
-                    seconds_left = user_seconds_left
-                    can_declare = False
-
-                for rd in active_rounds:
-                    side = (rd.selected_side or '').upper()
-                    if side in spot_map:
-                        spot_map[side]['count'] += 1
-                        spot_map[side]['coins'] += float(rd.bet_amount or 0)
-                    user_bets.append({
-                        'userId': rd.user_id,
-                        'username': rd.user.username,
-                        'selection': DISPLAY_WINNER_LABELS.get(side, side),
-                        'amount': float(rd.bet_amount or 0),
-                        'createdAt': rd.created_at.isoformat(),
-                    })
-        elif recent_completed:
-            round_label = recent_completed.game_id
-            backend_round_id = recent_completed.game_id
-            visible_in_manager = True
-            win_side = recent_completed.selected_side if recent_completed.result == 'WIN' else (
-                'BHAR' if recent_completed.selected_side == 'ANDHRA' else 'ANDHRA'
-            )
-            last_winner = DISPLAY_WINNER_LABELS.get(win_side, win_side)
-
-        return {
-            'kind': 'live',
-            'id': 'andar-bahar',
-            'title': 'Andar Bahar',
-            'phase': phase,
-            'liveDurationSeconds': MANAGER_DECLARE_WINDOW_SECONDS,
-            'resultDurationSeconds': 5,
-            'initialSecondsLeft': seconds_left,
-            'secondsLeft': seconds_left,
-            'userSecondsLeft': user_seconds_left,
-            'userTotalSeconds': GAME_TIMER_SECONDS,
-            'visibleInManager': visible_in_manager,
-            'canDeclare': can_declare,
-            'roundId': round_label,
-            'backendRoundId': backend_round_id,
-            'minBet': min_bet,
-            'maxBet': max_bet,
-            'platformRakePercent': 2.5,
-            'multipliers': [
-                {'label': 'Andar', 'ratio': '1:1'},
-                {'label': 'Bahar', 'ratio': '1:1'},
-            ],
-            'spotBets': [
-                {'spot': 'Andar', 'betsCount': spot_map['ANDHRA']['count'], 'totalCoins': spot_map['ANDHRA']['coins']},
-                {'spot': 'Bahar', 'betsCount': spot_map['BHAR']['count'], 'totalCoins': spot_map['BHAR']['coins']},
-            ],
-            'userBets': user_bets,
-            'lastDeclaredWinner': last_winner,
-        }
-
-    @classmethod
-    def _build_lucky_7_engine(cls, now) -> Dict[str, Any]:
-        min_bet, max_bet = cls._get_game_bounds(['lucky-7', 'lucky_7', 'lucky7'], 10.0, 50000.0)
-        cutoff = now - timedelta(seconds=GAME_TIMER_SECONDS + 5)
-        pending_bets = list(
-            Lucky7Bet.objects
-            .filter(win_status='PENDING', created_at__gte=cutoff)
-            .select_related('user')
-            .order_by('-created_at')
-        )
-        recent_done = None
-        if not pending_bets:
-            recent_done = (
-                Lucky7Bet.objects
-                .filter(win_status__in=['WIN', 'LOSS'], updated_at__gte=now - timedelta(seconds=10))
-                .select_related('user')
-                .order_by('-updated_at')
-                .first()
-            )
-
-        phase = 'RESULT'
-        seconds_left = 0
-        user_seconds_left = 0
-        can_declare = False
-        visible_in_manager = False
-        round_label = '#L7-READY'
-        backend_round_id = None
-        last_winner = None
-        spot_map = {
-            'BELOW_7': {'count': 0, 'coins': 0.0},
-            'ABOVE_7': {'count': 0, 'coins': 0.0},
-            'EXACT_7': {'count': 0, 'coins': 0.0},
-        }
-        user_bets: List[Dict[str, Any]] = []
-
-        if pending_bets:
-            anchor = pending_bets[0]
-            round_label = anchor.bet_id
-            backend_round_id = anchor.bet_id
-            timing = _compute_window_timing(anchor.created_at, now)
-            visible_in_manager = timing['visible_in_manager']
-            user_seconds_left = timing['user_remaining_seconds']
-
-            override = AdminRoundOverride.objects.filter(game_type='LUCKY_7', round_id=anchor.bet_id).first()
-            if override and override.admin_result:
-                last_winner = DISPLAY_WINNER_LABELS.get(override.admin_result, override.admin_result)
-
-            if visible_in_manager:
-                if timing['in_declare_window'] and not last_winner:
-                    phase = 'LIVE'
-                    seconds_left = timing['manager_remaining_seconds']
-                    can_declare = True
-                else:
-                    phase = 'RESULT'
-                    seconds_left = user_seconds_left
-                    can_declare = False
-
-                for b in pending_bets:
-                    side = (b.bet_type or '').upper()
-                    if side in spot_map:
-                        spot_map[side]['count'] += 1
-                        spot_map[side]['coins'] += float(b.bet_amount or 0)
-                    user_bets.append({
-                        'userId': b.user_id,
-                        'username': b.user.username,
-                        'selection': DISPLAY_WINNER_LABELS.get(side, side),
-                        'amount': float(b.bet_amount or 0),
-                        'createdAt': b.created_at.isoformat(),
-                    })
-        elif recent_done:
-            round_label = recent_done.bet_id
-            backend_round_id = recent_done.bet_id
-            visible_in_manager = True
-            last_winner = DISPLAY_WINNER_LABELS.get(recent_done.result, recent_done.result or None)
-
-        return {
-            'kind': 'live',
-            'id': 'lucky-7',
-            'title': 'Lucky 7',
-            'phase': phase,
-            'liveDurationSeconds': MANAGER_DECLARE_WINDOW_SECONDS,
-            'resultDurationSeconds': 5,
-            'initialSecondsLeft': seconds_left,
-            'secondsLeft': seconds_left,
-            'userSecondsLeft': user_seconds_left,
-            'userTotalSeconds': GAME_TIMER_SECONDS,
-            'visibleInManager': visible_in_manager,
-            'canDeclare': can_declare,
-            'roundId': round_label,
-            'backendRoundId': backend_round_id,
-            'minBet': min_bet,
-            'maxBet': max_bet,
-            'platformRakePercent': 0,
-            'multipliers': [
-                {'label': '7 Down', 'ratio': '1:1'},
-                {'label': '7 Up', 'ratio': '1:1'},
-                {'label': 'Exact 7', 'ratio': '1:7'},
-            ],
-            'spotBets': [
-                {'spot': '7 Down', 'betsCount': spot_map['BELOW_7']['count'], 'totalCoins': spot_map['BELOW_7']['coins']},
-                {'spot': '7 Up', 'betsCount': spot_map['ABOVE_7']['count'], 'totalCoins': spot_map['ABOVE_7']['coins']},
-                {'spot': 'Exact 7', 'betsCount': spot_map['EXACT_7']['count'], 'totalCoins': spot_map['EXACT_7']['coins']},
-            ],
-            'userBets': user_bets,
-            'lastDeclaredWinner': last_winner,
-        }
-
-    @classmethod
-    def _build_teen_patti_engine(cls) -> Dict[str, Any]:
-        min_bet, max_bet = cls._get_game_bounds(['teen-patti', 'teen-patti-master', 'teenpatti'], 50.0, 25000.0)
-        tp_room = TeenPattiRoom.objects.order_by('id').first()
-        boot = float(tp_room.boot_amount) if tp_room else 100.0
-        return {
-            'kind': 'table',
-            'id': 'teen-patti-master',
-            'title': 'Teen Patti Master',
-            'timerSeconds': 25,
-            'minBet': min_bet,
-            'maxBet': max_bet,
-            'platformRakePercent': 5,
-            'tableBootStake': boot,
-            'multipliers': [{'label': 'Winner', 'ratio': '1:1'}],
-        }
-
-    @classmethod
     def _build_rummy_engine(cls) -> Dict[str, Any]:
         min_bet, max_bet = cls._get_game_bounds(['rummy', 'rummy-101-pool', 'rummy-101'], 100.0, 10000.0)
         r_room = RummyRoom.objects.order_by('id').first()
@@ -544,37 +521,13 @@ class CasinoManagerLiveEngineService:
             canonical = WINNER_ALIAS_MAP[gt].get(side_raw) or side_raw.upper()
             if canonical not in ('ANDHRA', 'BHAR'):
                 raise ValidationException(message=f"Invalid winning side '{winning_side}' for Andar Bahar.")
-            cutoff = now - timedelta(seconds=GAME_TIMER_SECONDS + 5)
-            active_rounds = list(
-                AndhraBharGameRound.objects
-                .filter(game_status='STARTED', created_at__gte=cutoff)
-                .order_by('-created_at')
-            )
-            if round_id:
-                matching = [r for r in active_rounds if r.game_id == str(round_id)]
-                if matching:
-                    active_rounds = matching
-            if not active_rounds:
-                raise EntityNotFoundException(message="No active Andar Bahar round found to declare.")
-
-            timing = _compute_window_timing(active_rounds[0].created_at, now)
-            if not timing['visible_in_manager']:
-                raise ValidationException(message="Round opens for declaration 2 seconds after start.")
-            if not timing['in_declare_window']:
-                raise ValidationException(message="Manager 15-second declaration window has closed.")
-
-            for rd in active_rounds:
-                GameResultControlService.admin_declare_result(
-                    admin_user=manager_user,
-                    game_type=gt,
-                    round_id=rd.game_id,
-                    winning_side=canonical,
-                )
+            lr = LiveRoundService.declare(gt, round_id, canonical, manager_user=manager_user)
             return {
                 'game_id': 'andar-bahar',
-                'round_id': active_rounds[0].game_id,
+                'round_id': lr.round_id,
                 'declared_winner': DISPLAY_WINNER_LABELS.get(canonical, canonical),
                 'canonical_result': canonical,
+                'outcome_source': lr.outcome_source,
             }
 
         if slug in ('lucky-7', 'lucky_7', 'lucky7'):
@@ -582,34 +535,13 @@ class CasinoManagerLiveEngineService:
             canonical = WINNER_ALIAS_MAP[gt].get(side_raw) or side_raw.upper()
             if canonical not in ('BELOW_7', 'ABOVE_7', 'EXACT_7'):
                 raise ValidationException(message=f"Invalid winning side '{winning_side}' for Lucky 7.")
-            cutoff = now - timedelta(seconds=GAME_TIMER_SECONDS + 5)
-            pending_bets = list(
-                Lucky7Bet.objects
-                .filter(win_status='PENDING', created_at__gte=cutoff)
-                .order_by('-created_at')
-            )
-            if not pending_bets:
-                raise EntityNotFoundException(message="No active Lucky 7 round found to declare.")
-
-            timing = _compute_window_timing(pending_bets[0].created_at, now)
-            if not timing['visible_in_manager']:
-                raise ValidationException(message="Round opens for declaration 2 seconds after start.")
-            if not timing['in_declare_window']:
-                raise ValidationException(message="Manager 15-second declaration window has closed.")
-
-            for b in pending_bets:
-                GameResultControlService.admin_declare_result(
-                    admin_user=manager_user,
-                    game_type=gt,
-                    round_id=b.bet_id,
-                    winning_side=canonical,
-                )
+            lr = LiveRoundService.declare(gt, round_id, canonical, manager_user=manager_user)
             return {
                 'game_id': 'lucky-7',
-                'round_id': pending_bets[0].bet_id,
+                'round_id': lr.round_id,
                 'declared_winner': DISPLAY_WINNER_LABELS.get(canonical, canonical),
                 'canonical_result': canonical,
+                'outcome_source': lr.outcome_source,
             }
 
         raise ValidationException(message=f"Live result declaration not supported for '{game_slug}'.")
-

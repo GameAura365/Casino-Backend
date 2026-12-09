@@ -1,13 +1,16 @@
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import patch
 from django.test import TestCase
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.wallets.models import Wallet
+from apps.games.models import LiveGameRound
 from apps.games.lucky_7.constants import Lucky7BetType, Lucky7WinStatus
 from apps.games.lucky_7.models import Lucky7Bet
+from apps.games.lucky_7.services.lucky_7_service import Lucky7Service
 
 User = get_user_model()
 
@@ -32,6 +35,12 @@ class Lucky7GameTests(TestCase):
         token = str(RefreshToken.for_user(self.user).access_token)
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
 
+    def _expire_round(self, bet_id: str):
+        bet = Lucky7Bet.objects.get(bet_id=bet_id)
+        LiveGameRound.objects.filter(pk=bet.live_round_id).update(
+            declaration_deadline=timezone.now() - timedelta(seconds=1)
+        )
+
     def test_place_bet_and_win_exact_7_5x(self):
         resp = self.client.post('/api/lucky7/place-bet/', {
             'betType': 'EXACT_7',
@@ -42,9 +51,10 @@ class Lucky7GameTests(TestCase):
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.available_coins, Decimal('900.00'))
 
-        # Roll dice = (3, 4) -> total 7 -> EXACT_7 -> 5x payout = 500
-        with patch('apps.games.lucky_7.services.lucky_7_service.Lucky7Service._roll_two_dice', return_value=(3, 4, 7, Lucky7BetType.EXACT_7)):
-            res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
+        # Single EXACT_7 bet is the least-total side, so the automatic result
+        # settles on EXACT_7: dice (3, 4) -> total 7 -> 5x payout = 500.
+        self._expire_round(bet_id)
+        res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
         self.assertEqual(res_resp.status_code, 200)
         res_data = res_resp.data['data']
         self.assertEqual(res_data['status'], Lucky7WinStatus.WIN)
@@ -64,9 +74,22 @@ class Lucky7GameTests(TestCase):
         self.assertEqual(resp.status_code, 201)
         bet_id = resp.data['data']['betId']
 
-        # Roll dice = (5, 4) -> total 9 -> ABOVE_7 -> LOSS
-        with patch('apps.games.lucky_7.services.lucky_7_service.Lucky7Service._roll_two_dice', return_value=(5, 4, 9, Lucky7BetType.ABOVE_7)):
-            res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
+        # A second player stakes less on ABOVE_7, making ABOVE_7 the least-total
+        # side. BELOW_7 therefore loses the automatic settlement.
+        other = User.objects.create_user(
+            username='lucky7_other',
+            email='lucky7_other@example.com',
+            phone='9998887772',
+            password='User@123',
+            role='USER',
+        )
+        other_wallet, _ = Wallet.objects.get_or_create(user=other)
+        other_wallet.available_coins = Decimal('1000.00')
+        other_wallet.save(update_fields=['available_coins'])
+        Lucky7Service.place_bet(other, Lucky7BetType.ABOVE_7, Decimal('50.00'))
+
+        self._expire_round(bet_id)
+        res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
         self.assertEqual(res_resp.status_code, 200)
         self.assertEqual(res_resp.data['data']['status'], Lucky7WinStatus.LOSS)
         self.assertEqual(res_resp.data['data']['payout'], 0.0)
@@ -80,8 +103,9 @@ class Lucky7GameTests(TestCase):
         }, format='json')
         self.assertEqual(resp1.status_code, 201)
 
+        # A second pending bet on the same spot in the same round is rejected.
         resp2 = self.client.post('/api/lucky7/place-bet/', {
-            'betType': 'BELOW_7',
+            'betType': 'ABOVE_7',
             'betAmount': 100,
         }, format='json')
         self.assertEqual(resp2.status_code, 400)

@@ -20,7 +20,8 @@ class AndhraBharRepository:
         selection: str,
         bet_amount: Decimal,
         countdown_seconds: int = 10,
-        joker_card: Optional[dict] = None
+        joker_card: Optional[dict] = None,
+        live_round=None
     ) -> AndhraBharGameRound:
         """Creates a new game round record in STARTED status."""
         return AndhraBharGameRound.objects.create(
@@ -33,7 +34,8 @@ class AndhraBharRepository:
             game_status=GameRoundStatus.STARTED,
             result='PENDING',
             payout_amount=Decimal('0.00'),
-            joker_card=joker_card or {}
+            joker_card=joker_card or {},
+            live_round=live_round,
         )
 
     @classmethod

@@ -1,8 +1,10 @@
 """
 Unit and Integration Tests for Andhra Bhar Casino Module.
 """
+from datetime import timedelta
 from decimal import Decimal
 from django.test import TestCase
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from core.exceptions.base import (
     ValidationException,
@@ -10,6 +12,7 @@ from core.exceptions.base import (
     EntityNotFoundException,
 )
 from apps.wallet.services import WalletService
+from apps.games.models import LiveGameRound
 from apps.games.andhra_bhar.models import AndhraBharGameRound
 from apps.games.andhra_bhar.constants import AndhraBharSelection, GameRoundStatus
 from apps.games.andhra_bhar.services.andhra_bhar_service import AndhraBharService
@@ -44,8 +47,11 @@ class AndhraBharFlowTests(TestCase):
             countdown=10
         )
         self.assertIn('gameId', result)
+        self.assertIn('roundId', result)
         self.assertEqual(result['status'], 'STARTED')
-        self.assertEqual(result['countdown'], 10)
+        # The shared round owns the timing: 25s manager declaration window.
+        self.assertEqual(result['countdown'], 25)
+        self.assertTrue(result['bettingOpen'])
         self.assertEqual(result['selection'], 'ANDHRA')
         self.assertEqual(result['betAmount'], 100.0)
 
@@ -101,6 +107,12 @@ class AndhraBharFlowTests(TestCase):
         self.assertIn(status_info['status'], ['RUNNING', 'STARTED'])
         self.assertGreaterEqual(status_info['remainingTime'], 0)
 
+    def _expire_declaration_window(self, round_id: str):
+        """Move a shared round past its 25s manager deadline."""
+        LiveGameRound.objects.filter(round_id=round_id).update(
+            declaration_deadline=timezone.now() - timedelta(seconds=1)
+        )
+
     def test_declare_result_settles_and_credits_wallet_on_win(self):
         """Verifies result declaration, win/loss evaluation, and wallet updates."""
         game = AndhraBharService.create_game(
@@ -109,6 +121,7 @@ class AndhraBharFlowTests(TestCase):
             bet_amount=Decimal('100.00')
         )
         # Starting balance after 100 bet: 4900
+        self._expire_declaration_window(game['roundId'])
         res = AndhraBharService.declare_result(game['gameId'], user=self.user)
         self.assertIn(res['result'], ['ANDHRA', 'BHAR'])
         self.assertIn(res['status'], ['WIN', 'LOSS'])
@@ -129,6 +142,7 @@ class AndhraBharFlowTests(TestCase):
             selection='ANDHRA',
             bet_amount=Decimal('100.00')
         )
+        self._expire_declaration_window(game['roundId'])
         res1 = AndhraBharService.declare_result(game['gameId'], user=self.user)
         self.wallet.refresh_from_db()
         balance_after_res1 = self.wallet.available_coins
