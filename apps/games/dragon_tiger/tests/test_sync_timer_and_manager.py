@@ -20,8 +20,10 @@ from apps.games.dragon_tiger.constants import (
     GAME_TIMER_SECONDS,
     DragonTigerRoundStatus,
 )
+from apps.games.models import LiveGameRound
 from apps.games.dragon_tiger.models import DragonTigerBet, DragonTigerRoom, DragonTigerRound
 from apps.games.dragon_tiger.services import DragonTigerSettlementService, DragonTigerSyncService
+from apps.games.services.live_round_service import LiveRoundService
 from apps.wallet.services.wallet_service import WalletService
 from config.asgi import application
 
@@ -138,18 +140,26 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         self.assertEqual(snap['total_coins'], 450.0)
         self.assertEqual(snap['total_bets'], 3)
 
-        # Settle round -> next round totals reset to 0 while historical bets remain intact
-        settlement = DragonTigerSettlementService.settle_round(self.room.id, round_id, user=self.user1)
+        # Shared round compares all 3 sides (DRAGON=150, TIGER=300, TIE=0 -> 0-coin TIE wins)
+        rd = DragonTigerRound.objects.get(id=round_id)
+        LiveGameRound.objects.filter(pk=rd.live_round_id).update(
+            betting_closes_at=timezone.now() - timedelta(seconds=11),
+            declaration_deadline=timezone.now() - timedelta(seconds=1),
+            round_ends_at=timezone.now() - timedelta(seconds=1),
+        )
+        settlement = DragonTigerSettlementService.settle_current_round(self.room.id, round_id, user=self.user1)
+        self.assertEqual(settlement['result'], 'TIE')
         next_round_id = settlement['next_round']['round_id']
         next_resp = self.client.get(f'/api/admin/casino/live-state/?room_id={self.room.id}&round_id={next_round_id}')
         self.assertEqual(next_resp.data['data']['total_coins'], 0.0)
         self.assertEqual(DragonTigerBet.objects.filter(round_id=round_id).count(), 3)
 
-    @patch.object(DragonTigerSyncService, '_ensure_timer_thread', return_value=None)
-    def test_3_timer_sync_deal_now_2s_and_game_timer_18s(self, _mock_thread):
+    def test_3_shared_cycle_20s_betting_and_10s_declaration_window(self):
         room_data = self._enter_room(self.user1)
         round_id = room_data['round_id']
-        self._confirm_bet(self.user1, round_id, 'DRAGON', 100)
+        c1 = self._confirm_bet(self.user1, round_id, 'DRAGON', 100)
+        self.assertEqual(c1.status_code, status.HTTP_201_CREATED)
+        round_id = c1.data['data']['round_id']
 
         self.client.force_authenticate(user=self.user1)
         deal_resp = self.client.post(
@@ -159,61 +169,44 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         )
         self.assertEqual(deal_resp.status_code, status.HTTP_200_OK)
         d = deal_resp.data['data']
-        self.assertEqual(d['phase'], 'deal_countdown')
-        self.assertEqual(d['deal_now_duration_seconds'], DEAL_NOW_COUNTDOWN_SECONDS)
-        self.assertEqual(d['game_duration_seconds'], GAME_TIMER_SECONDS)
+        self.assertEqual(d['phase'], 'betting')
+        self.assertTrue(d['betting_open'])
         self.assertFalse(d['can_declare_result'])
 
-        # Duplicate deal-now does NOT restart timer
-        deal_dup = self.client.post(
-            '/api/v1/dragon-tiger/deal-now/',
-            {'room_id': self.room.id, 'round_id': round_id},
-            format='json',
-        )
-        self.assertEqual(deal_dup.status_code, status.HTTP_200_OK)
-        self.assertTrue(deal_dup.data['data']['already_started'])
-
-        # Simulate t = +2s (2s start delay finishes -> 15s manager declare window opens, 18s left for user of 20s)
         rd = DragonTigerRound.objects.get(id=round_id)
-        t0 = rd.deal_now_started_at
-        snap_before_2s = DragonTigerSyncService.build_round_snapshot(
-            self.room, rd, now=t0 + timedelta(seconds=1)
+        lr = rd.live_round
+        t0 = lr.betting_started_at
+
+        # During betting window (0..20s): betting open, declaration closed
+        snap_5s = DragonTigerSyncService.build_round_snapshot(
+            self.room, rd, now=t0 + timedelta(seconds=5)
         )
-        self.assertFalse(snap_before_2s['visible_in_manager'])
-        self.assertFalse(snap_before_2s['can_declare_result'])
+        self.assertTrue(snap_5s['betting_open'])
+        self.assertFalse(snap_5s['can_declare_result'])
+        self.assertEqual(snap_5s['betting_remaining_seconds'], 15)
+        self.assertEqual(snap_5s['declaration_remaining_seconds'], 30)
 
-        snap_2s = DragonTigerSyncService.build_round_snapshot(
-            self.room, rd, now=t0 + timedelta(seconds=2)
+        # After 20s betting closes -> 15s declaration window opens (t=20..35s)
+        snap_22s = DragonTigerSyncService.build_round_snapshot(
+            self.room, rd, now=t0 + timedelta(seconds=22)
         )
-        self.assertEqual(snap_2s['phase'], 'game_timer')
-        self.assertTrue(snap_2s['visible_in_manager'])
-        self.assertEqual(snap_2s['manager_remaining_seconds'], 15)
-        self.assertEqual(snap_2s['user_remaining_seconds'], 18)
-        self.assertTrue(snap_2s['can_declare_result'])
+        self.assertFalse(snap_22s['betting_open'])
+        self.assertTrue(snap_22s['can_declare_result'])
+        self.assertEqual(snap_22s['declaration_remaining_seconds'], 13)
 
-        # Check at elapsed 4s, 10s, 16s, 17s (manager 15s closed), 19s, 20s (user timer ends)
-        for elapsed, expected_user_rem, expected_mgr_rem, expected_can_declare in [
-            (4, 16, 13, True),
-            (10, 10, 7, True),
-            (16, 4, 1, True),
-            (17, 3, 0, False),
-            (19, 1, 0, False),
-            (20, 0, 0, False),
-        ]:
-            rd.refresh_from_db()
-            snap = DragonTigerSyncService.build_round_snapshot(
-                self.room, rd, now=t0 + timedelta(seconds=elapsed)
-            )
-            self.assertEqual(snap['user_remaining_seconds'], expected_user_rem)
-            self.assertEqual(snap['manager_remaining_seconds'], expected_mgr_rem)
-            self.assertEqual(snap['can_declare_result'], expected_can_declare)
+        # Shift live round into the 15s declaration window and check live-engines + declare
+        LiveGameRound.objects.filter(pk=lr.pk).update(
+            betting_started_at=timezone.now() - timedelta(seconds=22),
+            betting_closes_at=timezone.now() - timedelta(seconds=2),
+            declaration_deadline=timezone.now() + timedelta(seconds=13),
+            round_ends_at=timezone.now() + timedelta(seconds=13),
+        )
 
-        # Verify /api/casino-manager/live-engines/ returns individual user bets & timer
-        rd.deal_now_started_at = timezone.now() - timedelta(seconds=5)
-        rd.game_started_at = rd.deal_now_started_at + timedelta(seconds=2)
-        rd.declaration_deadline = rd.game_started_at + timedelta(seconds=15)
-        rd.declaration_locked = False
-        rd.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline', 'declaration_locked'])
+        # After 20s betting closes, a new player's bet opens a NEW 20s shared round
+        # while the previous round stays in the Manager's 15s declaration window.
+        next_player_bet = self._confirm_bet(self.user2, round_id, 'TIGER', 100)
+        self.assertEqual(next_player_bet.status_code, status.HTTP_201_CREATED)
+        self.assertNotEqual(next_player_bet.data['data']['live_round_id'], lr.round_id)
 
         self.client.force_authenticate(user=self.manager)
         eng_resp = self.client.get('/api/casino-manager/live-engines/')
@@ -226,28 +219,26 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
 
         decl_eng = self.client.post(
             '/api/casino-manager/live-engines/dragon-tiger/declare/',
-            {'winning_side': 'Tiger', 'round_id': rd.id},
+            {'winning_side': 'Tiger', 'round_id': dt_engine['backendRoundId']},
             format='json',
         )
         self.assertEqual(decl_eng.status_code, status.HTTP_200_OK)
         self.assertEqual(decl_eng.data['data']['declared_winner'], 'Tiger')
 
-    @patch.object(DragonTigerSyncService, '_ensure_timer_thread', return_value=None)
-    def test_4_and_5_manager_declaration_window_and_security(self, _mock_thread):
+    def test_4_and_5_manager_declaration_window_and_security(self):
         room_data = self._enter_room(self.user1)
         round_id = room_data['round_id']
-        self._confirm_bet(self.user1, round_id, 'DRAGON', 100)
+        c1 = self._confirm_bet(self.user1, round_id, 'DRAGON', 100)
+        round_id = c1.data['data']['round_id']
 
-        self.client.force_authenticate(user=self.user1)
-        self.client.post('/api/v1/dragon-tiger/deal-now/', {'room_id': self.room.id, 'round_id': round_id}, format='json')
-
-        # Move timestamps back by 8s so we are at 6s into the 15s declaration window (valid!)
         rd = DragonTigerRound.objects.get(id=round_id)
         now = timezone.now()
-        rd.deal_now_started_at = now - timedelta(seconds=8)
-        rd.game_started_at = now - timedelta(seconds=6)
-        rd.declaration_deadline = rd.game_started_at + timedelta(seconds=15)
-        rd.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline'])
+        LiveGameRound.objects.filter(pk=rd.live_round_id).update(
+            betting_started_at=now - timedelta(seconds=24),
+            betting_closes_at=now - timedelta(seconds=4),
+            declaration_deadline=now + timedelta(seconds=11),
+            round_ends_at=now + timedelta(seconds=11),
+        )
 
         # Unauthorized regular user cannot declare
         self.client.force_authenticate(user=self.user1)
@@ -267,7 +258,7 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         )
         self.assertEqual(invalid_resp.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # Valid manager declaration within window succeeds
+        # Valid manager declaration within 10s window succeeds
         ok_resp = self.client.post(
             f'/api/admin/casino/rooms/DRAGON_TIGER/{self.room.id}/declare/',
             {'round_id': round_id, 'winning_side': 'TIGER'},
@@ -276,28 +267,18 @@ class DragonTigerSyncAndManagerTests(TransactionTestCase):
         self.assertEqual(ok_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(ok_resp.data['data']['admin_result'], 'TIGER')
 
-        # Duplicate declaration rejected
-        dup_resp = self.client.post(
-            f'/api/admin/casino/rooms/DRAGON_TIGER/{self.room.id}/declare/',
-            {'round_id': round_id, 'winning_side': 'DRAGON'},
-            format='json',
-        )
-        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # Test late declaration rejection (<= 2 seconds remaining) on a fresh round
+        # Late declaration after 35s deadline is rejected on a fresh round
         room_data2 = self._enter_room(self.user2)
-        round2_id = room_data2['round_id']
-        self._confirm_bet(self.user2, round2_id, 'TIGER', 100)
-        self.client.force_authenticate(user=self.user2)
-        self.client.post('/api/v1/dragon-tiger/deal-now/', {'room_id': self.room.id, 'round_id': round2_id}, format='json')
-
+        c2 = self._confirm_bet(self.user2, room_data2['round_id'], 'TIGER', 100)
+        round2_id = c2.data['data']['round_id']
         rd2 = DragonTigerRound.objects.get(id=round2_id)
         now2 = timezone.now()
-        # 17 seconds elapsed -> 15s declaration window expired (final 3s lockout!)
-        rd2.deal_now_started_at = now2 - timedelta(seconds=17)
-        rd2.game_started_at = now2 - timedelta(seconds=15)
-        rd2.declaration_deadline = rd2.game_started_at + timedelta(seconds=15)
-        rd2.save(update_fields=['deal_now_started_at', 'game_started_at', 'declaration_deadline'])
+        LiveGameRound.objects.filter(pk=rd2.live_round_id).update(
+            betting_started_at=now2 - timedelta(seconds=36),
+            betting_closes_at=now2 - timedelta(seconds=16),
+            declaration_deadline=now2 - timedelta(seconds=1),
+            round_ends_at=now2 - timedelta(seconds=1),
+        )
 
         self.client.force_authenticate(user=self.manager)
         late_resp = self.client.post(

@@ -110,8 +110,13 @@ class DragonTigerSyncService:
 
     @classmethod
     def _sync_round_phase_transitions(cls, round_obj: DragonTigerRound, now=None) -> DragonTigerRound:
-        """Persist automatic phase transitions (2s deal countdown -> 18s game timer -> lockout)."""
+        """Persist automatic phase transitions for legacy rounds; shared rounds use LiveGameRound."""
         now = now or timezone.now()
+        if round_obj.live_round_id:
+            from apps.games.services.live_round_service import LiveRoundService
+            LiveRoundService.settle_if_due('DRAGON_TIGER', now=now)
+            round_obj.refresh_from_db()
+            return round_obj
         if round_obj.status in (DragonTigerRoundStatus.COMPLETED, DragonTigerRoundStatus.CANCELLED):
             return round_obj
 
@@ -151,6 +156,14 @@ class DragonTigerSyncService:
         round_obj = cls._sync_round_phase_transitions(round_obj, now=now)
         timer = round_obj.get_timer_state(now=now)
         totals = cls.get_bet_totals(round_obj)
+        lr = round_obj.live_round if round_obj.live_round_id else None
+
+        decl_deadline = (
+            lr.declaration_deadline
+            if lr is not None
+            else round_obj.declaration_deadline
+        )
+        betting_open = bool(lr.get_timer_state(now=now).get('betting_open')) if lr else (round_obj.status == DragonTigerRoundStatus.BETTING_OPEN)
 
         return {
             'game_type': 'DRAGON_TIGER',
@@ -159,9 +172,11 @@ class DragonTigerSyncService:
             'room_name': room.room_name,
             'round_id': round_obj.id,
             'round_number': round_obj.round_number,
+            'live_round_id': lr.round_id if lr else None,
             'status': round_obj.status,
             'phase': timer['phase'],
             'visible_in_manager': timer['visible_in_manager'],
+            'betting_open': betting_open,
             'server_timestamp': now.isoformat(),
             'deal_now_started_at': round_obj.deal_now_started_at.isoformat() if round_obj.deal_now_started_at else None,
             'deal_now_duration_seconds': round_obj.deal_now_duration_seconds,
@@ -171,13 +186,13 @@ class DragonTigerSyncService:
             'user_remaining_seconds': timer['user_remaining_seconds'],
             'game_remaining_seconds': timer['game_remaining_seconds'],
             'manager_remaining_seconds': timer['manager_remaining_seconds'],
-            'betting_remaining_seconds': round_obj.remaining_time,
+            'betting_remaining_seconds': timer.get('betting_remaining_seconds', round_obj.remaining_time),
             'remaining_seconds': (
                 timer['deal_now_remaining_seconds']
                 if timer['phase'] == 'deal_countdown'
-                else timer['game_remaining_seconds']
+                else timer['declaration_remaining_seconds'] if lr else timer['game_remaining_seconds']
             ),
-            'declaration_deadline': round_obj.declaration_deadline.isoformat() if round_obj.declaration_deadline else None,
+            'declaration_deadline': decl_deadline.isoformat() if decl_deadline else None,
             'declaration_remaining_seconds': timer['declaration_remaining_seconds'],
             'declaration_status': timer['declaration_status'],
             'can_declare_result': timer['can_declare_result'],
@@ -199,6 +214,9 @@ class DragonTigerSyncService:
         round_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Fetch current authoritative snapshot for reconnection / initial load."""
+        from apps.games.services.live_round_service import LiveRoundService
+        LiveRoundService.settle_if_due('DRAGON_TIGER')
+
         if room_id:
             room = DragonTigerRoomRepository.get_by_id(room_id)
             if not room:
@@ -211,18 +229,21 @@ class DragonTigerSyncService:
             if not round_obj or round_obj.room_id != room.id:
                 raise EntityNotFoundException(message=f"Round #{round_id} not found in room {room.id}.")
         else:
-            # Prefer a round currently in deal_countdown / game_timer, else active betting round
-            round_obj = (
-                DragonTigerRound.objects
-                .filter(
-                    room=room,
-                    status__in=[DragonTigerRoundStatus.BETTING_OPEN, DragonTigerRoundStatus.DEALING],
+            lr = LiveRoundService.current_betting_round('DRAGON_TIGER') or LiveRoundService.current_round('DRAGON_TIGER')
+            if lr:
+                round_obj = DragonTigerRoundRepository.get_or_create_for_live_round(room, lr)
+            else:
+                round_obj = (
+                    DragonTigerRound.objects
+                    .filter(
+                        room=room,
+                        status__in=[DragonTigerRoundStatus.BETTING_OPEN, DragonTigerRoundStatus.DEALING],
+                    )
+                    .order_by('-created_at')
+                    .first()
                 )
-                .order_by('-created_at')
-                .first()
-            )
-            if not round_obj:
-                round_obj = DragonTigerRoundRepository.get_or_create_active_round(room)
+                if not round_obj:
+                    round_obj = DragonTigerRoundRepository.get_or_create_active_round(room)
 
         return cls.build_round_snapshot(room, round_obj)
 
@@ -295,51 +316,33 @@ class DragonTigerSyncService:
             return snapshot
 
         now = timezone.now()
-        if round_obj.deal_now_started_at is not None:
-            snapshot = cls.build_round_snapshot(room, round_obj, now=now)
-            snapshot['already_started'] = True
-            return snapshot
+        from apps.games.services.live_round_service import LiveRoundService
 
-        deal_end = now + timedelta(seconds=DEAL_NOW_COUNTDOWN_SECONDS)
-        decl_deadline = deal_end + timedelta(seconds=MANAGER_DECLARE_WINDOW_SECONDS)
+        # Bind to the shared LiveGameRound cycle (20s betting / 10s declaration / 30s total)
+        if not round_obj.live_round_id:
+            lr = LiveRoundService.open_or_join('DRAGON_TIGER', now=now)
+            round_obj = DragonTigerRoundRepository.get_or_create_for_live_round(
+                room=room, live_round=lr, candidate_round=round_obj
+            )
+        else:
+            lr = round_obj.live_round
 
-        round_obj.deal_now_started_at = now
-        round_obj.deal_now_duration_seconds = DEAL_NOW_COUNTDOWN_SECONDS
-        round_obj.game_started_at = None
-        round_obj.game_duration_seconds = GAME_TIMER_SECONDS
-        round_obj.declaration_deadline = decl_deadline
-        round_obj.declaration_locked = False
-        round_obj.status = DragonTigerRoundStatus.DEALING
-        round_obj.save(update_fields=[
-            'deal_now_started_at',
-            'deal_now_duration_seconds',
-            'game_started_at',
-            'game_duration_seconds',
-            'declaration_deadline',
-            'declaration_locked',
-            'status',
-            'updated_at',
-        ])
-
-        # Sync AdminRoundOverride expiration to match the 2s + 16s declaration deadline
-        from apps.games.models import AdminRoundOverride
-        AdminRoundOverride.objects.filter(
-            game_type='DRAGON_TIGER',
-            round_id=str(round_obj.id),
-            status=AdminRoundOverride.Status.PENDING,
-        ).update(window_expires_at=decl_deadline)
+        already_started = round_obj.deal_now_started_at is not None
+        if not already_started:
+            round_obj.deal_now_started_at = lr.betting_started_at
+            round_obj.declaration_deadline = lr.declaration_deadline
+            round_obj.save(update_fields=['deal_now_started_at', 'declaration_deadline', 'updated_at'])
 
         snapshot = cls.build_round_snapshot(room, round_obj, now=now)
-        snapshot['already_started'] = False
+        snapshot['already_started'] = already_started
 
         logger.info(
-            "[DT DEAL NOW] room=%s round=%s deal_now_started_at=%s declaration_deadline=%s",
-            room.id, round_obj.id, now.isoformat(), decl_deadline.isoformat(),
+            "[DT DEAL NOW] room=%s round=%s live_round=%s declaration_deadline=%s",
+            room.id, round_obj.id, lr.round_id, lr.declaration_deadline.isoformat(),
         )
 
-        cls.broadcast_event(room.id, 'deal_now_started', snapshot)
-        if start_background_timer:
-            cls._ensure_timer_thread(room.id, round_obj.id)
+        if not already_started:
+            cls.broadcast_event(room.id, 'deal_now_started', snapshot)
 
         return snapshot
 

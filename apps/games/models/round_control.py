@@ -2,17 +2,18 @@
 Models for the shared casino round cycle, the unified 10-Round Bot/User win
 pattern and the admin result override window.
 
-Andhra Bhar and Lucky 7 use the shared cycle via :class:`LiveGameRound` (Teen
-Patti keeps its legacy table flow):
+Dragon Tiger, Andhra Bhar and Lucky 7 use the shared cycle via
+:class:`LiveGameRound` (Teen Patti keeps its legacy table flow):
 
 * ``betting_started_at``     - the moment a player pressed "Deal Now" (t = 0).
 * ``betting_closes_at``      - t + 20s; no further joins or bets are accepted.
-* ``declaration_deadline``   - t + 25s; the manager may declare until then,
+* ``declaration_deadline``   - t + 35s; the manager may declare during the
+                               15 second window from t = 20s to t = 35s,
                                otherwise the round auto-settles.
-* ``round_ends_at``          - t + 30s; the result stays on screen until here.
+* ``round_ends_at``          - t + 35s; the result stays on screen until here.
 
-The 10-round pattern / admin override models below are kept for Dragon Tiger
-and for legacy rounds that predate the shared cycle.
+The 10-round pattern / admin override models below are kept for legacy rounds
+that predate the shared cycle.
 """
 import math
 from datetime import timedelta
@@ -91,12 +92,14 @@ class AdminRoundOverride(models.Model):
 
 
 # ---------------------------------------------------------------------------
-# Shared 20s betting / 25s declaration / 30s round cycle
+# Shared 20s betting / 15s declaration / 35s round cycle
 # ---------------------------------------------------------------------------
 
 BETTING_WINDOW_SECONDS = 20
-DECLARATION_WINDOW_SECONDS = 25
-ROUND_TOTAL_SECONDS = 30
+# The manager may only declare during t = 20s .. t = 35s (a 15 second window),
+# which ends when the round finishes at 35s.
+DECLARATION_WINDOW_SECONDS = 15
+ROUND_TOTAL_SECONDS = 35
 
 
 class LiveGameRound(models.Model):
@@ -112,6 +115,7 @@ class LiveGameRound(models.Model):
     class GameType(models.TextChoices):
         ANDHRA_BHAR = 'ANDHRA_BHAR', 'Andhra Bhar'
         LUCKY_7 = 'LUCKY_7', 'Lucky 7'
+        DRAGON_TIGER = 'DRAGON_TIGER', 'Dragon Tiger'
         # Retained for backwards compatibility only; Teen Patti uses its legacy
         # table flow and any leftover shared TP round is cancelled on settlement.
         TEENPATTI = 'TEENPATTI', 'Teen Patti'
@@ -175,12 +179,13 @@ class LiveGameRound(models.Model):
 
     @classmethod
     def create_for_game(cls, game_type: str, now=None) -> 'LiveGameRound':
-        """Create a fresh round with the fixed 20/25/30 second schedule."""
+        """Create a fresh round with the fixed 20/15/35 second schedule."""
         now = now or timezone.now()
         import uuid
         prefix = {
             cls.GameType.ANDHRA_BHAR: 'AB',
             cls.GameType.LUCKY_7: 'L7',
+            cls.GameType.DRAGON_TIGER: 'DT',
             cls.GameType.TEENPATTI: 'TP',
         }.get(game_type, 'GM')
         round_id = f"{prefix}-{now.strftime('%y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
@@ -190,7 +195,7 @@ class LiveGameRound(models.Model):
             status=cls.Status.BETTING_OPEN,
             betting_started_at=now,
             betting_closes_at=now + timedelta(seconds=BETTING_WINDOW_SECONDS),
-            declaration_deadline=now + timedelta(seconds=DECLARATION_WINDOW_SECONDS),
+            declaration_deadline=now + timedelta(seconds=ROUND_TOTAL_SECONDS),
             round_ends_at=now + timedelta(seconds=ROUND_TOTAL_SECONDS),
         )
 
@@ -223,8 +228,11 @@ class LiveGameRound(models.Model):
         decl_rem = max(0, math.ceil((self.declaration_deadline - now).total_seconds()))
         round_rem = max(0, math.ceil((self.round_ends_at - now).total_seconds()))
         betting_open = self.status == self.Status.BETTING_OPEN and betting_rem > 0
+        # Declarations are only accepted after betting closes (t = 20s) and
+        # before the deadline (t = 35s).
         can_declare = (
             self.status != self.Status.COMPLETED
+            and not betting_open
             and decl_rem > 0
             and not self.winning_side
         )
@@ -242,23 +250,30 @@ class LiveGameRound(models.Model):
             ),
         }
 
-    @staticmethod
-    def pick_least_total_side(totals: dict, counts: dict = None) -> str:
+    VALID_SIDES_BY_GAME_TYPE = {
+        GameType.ANDHRA_BHAR: ('ANDHRA', 'BHAR'),
+        GameType.LUCKY_7: ('BELOW_7', 'ABOVE_7', 'EXACT_7'),
+        GameType.DRAGON_TIGER: ('DRAGON', 'TIGER', 'TIE'),
+    }
+
+    @classmethod
+    def pick_least_total_side(cls, totals: dict, counts: dict = None, game_type: str = None) -> str:
         """
-        Winner is the side with the smallest total stake.  Sides with no bets
-        are ignored (otherwise an empty side would always win).  Ties are
-        broken by the fewest individual bets, then deterministically by name.
+        Winner is the side with the smallest total stake across ALL sides of the
+        game (including opposing sides with 0 coins when at least one bet exists).
+        Ties are broken by fewest individual bets, then side priority / name.
+        Returns '' if no positive bets were placed anywhere.
         """
         counts = counts or {}
-        active = {
-            side: Decimal(str(total))
-            for side, total in (totals or {}).items()
-            if Decimal(str(total)) > Decimal('0.00')
-        }
-        if not active:
+        ordered_sides = cls.VALID_SIDES_BY_GAME_TYPE.get(game_type, ())
+        order_rank = {side: idx for idx, side in enumerate(ordered_sides)}
+        merged = {side: Decimal('0.00') for side in ordered_sides}
+        for side, total in (totals or {}).items():
+            merged[side] = Decimal(str(total or 0))
+        if not merged or all(val <= Decimal('0.00') for val in merged.values()):
             return ''
         return min(
-            active.keys(),
-            key=lambda side: (active[side], counts.get(side, 0), side),
+            merged.keys(),
+            key=lambda side: (merged[side], counts.get(side, 0), order_rank.get(side, 999), side),
         )
 

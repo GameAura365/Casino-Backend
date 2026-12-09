@@ -4,8 +4,10 @@ Unit and Integration Tests for Andhra Bhar Casino Module.
 from datetime import timedelta
 from decimal import Decimal
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient
 from core.exceptions.base import (
     ValidationException,
     InsufficientBalanceException,
@@ -49,8 +51,8 @@ class AndhraBharFlowTests(TestCase):
         self.assertIn('gameId', result)
         self.assertIn('roundId', result)
         self.assertEqual(result['status'], 'STARTED')
-        # The shared round owns the timing: 25s manager declaration window.
-        self.assertEqual(result['countdown'], 25)
+        # The shared round owns the timing: 35s total cycle (20s betting + 15s declaration).
+        self.assertEqual(result['countdown'], 35)
         self.assertTrue(result['bettingOpen'])
         self.assertEqual(result['selection'], 'ANDHRA')
         self.assertEqual(result['betAmount'], 100.0)
@@ -154,3 +156,33 @@ class AndhraBharFlowTests(TestCase):
         self.assertEqual(res1['result'], res2['result'])
         self.assertEqual(res1['winAmount'], res2['winAmount'])
         self.assertEqual(self.wallet.available_coins, balance_after_res1)
+
+    def test_create_game_api_accepts_20s_and_35s_countdown(self):
+        """Regression test: API must accept frontend countdown=20 (and up to 60s) without max_value=10 error."""
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        url = reverse('andhra_bhar:create')
+
+        for countdown_val in (20, 35):
+            response = client.post(
+                url,
+                {'selection': 'ANDHRA', 'betAmount': 50, 'countdown': countdown_val},
+                format='json',
+            )
+            self.assertEqual(response.status_code, 201, msg=response.content)
+            payload = response.json()
+            self.assertEqual(payload['data'].get('selection'), 'ANDHRA')
+            self.assertEqual(payload.get('countdown'), 35)
+
+    def test_sole_bhar_bet_loses_to_zero_coin_andhra(self):
+        """When BHAR=50 and ANDHRA=0, ANDHRA has the least coins and must win."""
+        game = AndhraBharService.create_game(
+            user=self.user,
+            selection='BHAR',
+            bet_amount=Decimal('50.00'),
+        )
+        self._expire_declaration_window(game['roundId'])
+        res = AndhraBharService.declare_result(game['gameId'], user=self.user)
+        self.assertEqual(res['result'], 'ANDHRA')
+        self.assertEqual(res['status'], 'LOSS')
+        self.assertEqual(res['winAmount'], 0.0)

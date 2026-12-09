@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from core.utils.responses import standard_response
 from ..serializers.andhra_bhar_serializers import (
     CreateGameRequestSerializer,
+    UpdateGameBetSerializer,
     GameHistorySerializer,
 )
 from ..services.andhra_bhar_service import AndhraBharService
@@ -42,6 +43,33 @@ class CreateGameView(APIView):
             "countdown": data["countdown"],
             "data": data
         }, status=status.HTTP_201_CREATED)
+
+
+class UpdateGameBetView(APIView):
+    """
+    POST /api/game/<str:game_id>/update-bet/ & /api/v1/andhra-bhar/<str:game_id>/update-bet/
+    Updates selection and/or bet amount during the open 20s betting window.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, game_id: str):
+        serializer = UpdateGameBetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = AndhraBharService.update_bet(
+            user=request.user,
+            game_id=game_id,
+            selection=serializer.validated_data['selection'],
+            bet_amount=serializer.validated_data['resolved_bet_amount'],
+        )
+        return Response({
+            "success": True,
+            "message": "Bet updated successfully.",
+            "gameId": data["gameId"],
+            "status": data["status"],
+            "countdown": data["countdown"],
+            "data": data,
+        }, status=status.HTTP_200_OK)
 
 
 class GameStatusView(APIView):

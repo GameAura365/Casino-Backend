@@ -10,13 +10,15 @@ Tests:
 6. Result lookup, user bet history, and leaderboard APIs
 """
 from decimal import Decimal
+from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 from apps.wallet.services.wallet_service import WalletService
 from apps.games.dragon_tiger.models import DragonTigerRoom, DragonTigerRound, DragonTigerBet
-from apps.games.models import GamePatternCounter
+from apps.games.models import GamePatternCounter, LiveGameRound
 from apps.games.dragon_tiger.constants import (
     DragonTigerSelection,
     DragonTigerRoundStatus,
@@ -154,77 +156,130 @@ class DragonTigerTests(APITestCase):
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.available_coins, Decimal('900.00'))
 
-    def test_04_deal_settlement_bot_user_pattern(self):
-        """
-        Tests the shared 10-round Bot/User pattern for Dragon Tiger:
-        Round 1: BOT  -> user loses on Dragon
-        Round 2: USER -> user wins 1:1 on Dragon (+200 credit)
-        Round 3: USER -> user wins 1:1 on Dragon (+200 credit)
-        Round 4: BOT  -> user loses on Dragon
-        """
-        # (expected sequence_outcome, expected wallet balance after the round)
-        expectations = [
-            ("LOSE", 900.0),
-            ("WIN", 1000.0),
-            ("WIN", 1100.0),
-            ("LOSE", 1000.0),
-        ]
+    def _expire_shared_round(self, round_id: int):
+        rd = DragonTigerRound.objects.get(id=round_id)
+        if rd.live_round_id:
+            LiveGameRound.objects.filter(pk=rd.live_round_id).update(
+                betting_closes_at=timezone.now() - timedelta(seconds=11),
+                declaration_deadline=timezone.now() - timedelta(seconds=1),
+                round_ends_at=timezone.now() - timedelta(seconds=1),
+            )
 
-        for sequence_outcome, expected_balance in expectations:
-            room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-            self.client.post(self.confirm_bet_url, {
-                "room_id": room['room_id'],
-                "round_id": room['round_id'],
-                "selection": "DRAGON",
-                "bet_amount": 100
-            }, format='json')
-            deal_res = self.client.post(self.deal_url, {
-                "room_id": room['room_id'],
-                "round_id": room['round_id']
-            }, format='json')
-            self.assertEqual(deal_res.status_code, status.HTTP_200_OK)
-            deal_data = deal_res.data.get('data', deal_res.data)
+    def test_04_deal_settlement_least_total_stake(self):
+        """
+        Tests shared-round auto-settlement for Dragon Tiger:
+        - Round 1: sole bet 100 on DRAGON (TIGER=0, TIE=0) -> 0-coin side TIGER wins
+        - Round 2: player 1 bets 150 on DRAGON, player 2 bets 50 on TIGER, another bets 200 on TIE -> least-total = TIGER
+        """
+        room = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        c1 = self.client.post(self.confirm_bet_url, {
+            "room_id": room['room_id'],
+            "round_id": room['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 100
+        }, format='json').data['data']
+        self._expire_shared_round(c1['round_id'])
+        deal1 = self.client.post(self.deal_url, {
+            "room_id": room['room_id'],
+            "round_id": c1['round_id']
+        }, format='json')
+        self.assertEqual(deal1.status_code, status.HTTP_200_OK)
+        d1 = deal1.data.get('data', deal1.data)
+        self.assertEqual(d1['result'], 'TIGER')
+        self.assertEqual(d1['total_payout'], 0.0)
+        self.assertEqual(d1['wallet_balance'], 900.0)
 
-            self.assertEqual(deal_data['sequence_outcome'], sequence_outcome)
-            if sequence_outcome == "WIN":
-                self.assertEqual(deal_data['winner_role'], "USER")
-                self.assertEqual(deal_data['result'], "DRAGON")
-                self.assertEqual(deal_data['total_payout'], 200.0)
-            else:
-                self.assertEqual(deal_data['winner_role'], "BOT")
-                self.assertNotEqual(deal_data['result'], "DRAGON")
-                self.assertEqual(deal_data['total_payout'], 0.0)
-            self.assertEqual(deal_data['wallet_balance'], expected_balance)
+        # Round 2: opposing smaller bet from another player wins when all sides have bets
+        other = User.objects.create_user(
+            username='dt_other_least',
+            email='dt_other_least@example.com',
+            phone='9001122334',
+            password='TestPassword123!',
+            role='USER',
+        )
+        WalletService.credit_coins(user=other, amount=Decimal('1000.00'), description="Other init")
+
+        room2 = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        c2 = self.client.post(self.confirm_bet_url, {
+            "room_id": room2['room_id'],
+            "round_id": room2['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 150
+        }, format='json').data['data']
+
+        self.client.force_authenticate(user=other)
+        self.client.post(self.confirm_bet_url, {
+            "room_id": room2['room_id'],
+            "round_id": c2['round_id'],
+            "selection": "TIGER",
+            "bet_amount": 50
+        }, format='json')
+        self.client.post(self.confirm_bet_url, {
+            "room_id": room2['room_id'],
+            "round_id": c2['round_id'],
+            "selection": "TIE",
+            "bet_amount": 200
+        }, format='json')
+
+        self.client.force_authenticate(user=self.user)
+        self._expire_shared_round(c2['round_id'])
+        deal2 = self.client.post(self.deal_url, {
+            "room_id": room2['room_id'],
+            "round_id": c2['round_id']
+        }, format='json')
+        self.assertEqual(deal2.status_code, status.HTTP_200_OK)
+        d2 = deal2.data.get('data', deal2.data)
+        self.assertEqual(d2['result'], 'TIGER')
+        self.assertEqual(d2['total_payout'], 0.0)
+        self.assertEqual(d2['wallet_balance'], 750.0)
 
     def test_05_tie_payout_ratio_8_to_1(self):
         """
         Tests Tie payout ratio:
-        Bet 100 on TIE.
-        If Tie wins -> Payout is 100 + 800 = 900.
+        Bet 100 on TIE while opposing player stakes 200 on DRAGON and 200 on TIGER (TIE is least-total).
+        When Tie wins -> Payout is 100 + 800 = 900.
         """
-        enter_res = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        # Force the next pattern round to be #2 (USER) so the user's TIE bet can win.
-        GamePatternCounter.objects.update_or_create(
-            game_type='DRAGON_TIGER',
-            defaults={'round_counter': 1},
+        other = User.objects.create_user(
+            username='dt_tie_other',
+            email='dt_tie_other@example.com',
+            phone='9001122339',
+            password='TestPassword123!',
+            role='USER',
         )
+        WalletService.credit_coins(user=other, amount=Decimal('1000.00'), description="Other tie init")
 
-        # Confirm bet on TIE
-        self.client.post(self.confirm_bet_url, {
+        enter_res = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        c_res = self.client.post(self.confirm_bet_url, {
             "room_id": enter_res['room_id'],
             "round_id": enter_res['round_id'],
             "selection": "TIE",
             "bet_amount": 100
+        }, format='json').data['data']
+
+        self.client.force_authenticate(user=other)
+        self.client.post(self.confirm_bet_url, {
+            "room_id": enter_res['room_id'],
+            "round_id": c_res['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 200
         }, format='json')
+        self.client.post(self.confirm_bet_url, {
+            "room_id": enter_res['room_id'],
+            "round_id": c_res['round_id'],
+            "selection": "TIGER",
+            "bet_amount": 200
+        }, format='json')
+
+        self.client.force_authenticate(user=self.user)
+        self._expire_shared_round(c_res['round_id'])
 
         deal_res = self.client.post(self.deal_url, {
             "room_id": enter_res['room_id'],
-            "round_id": enter_res['round_id']
+            "round_id": c_res['round_id']
         }, format='json')
+        self.assertEqual(deal_res.status_code, status.HTTP_200_OK)
         deal_data = deal_res.data.get('data', deal_res.data)
 
-        self.assertEqual(deal_data['sequence_outcome'], "WIN")
-        self.assertEqual(deal_data['winner_role'], "USER")
         self.assertEqual(deal_data['result'], "TIE")
         self.assertEqual(deal_data['total_payout'], 900.0)  # 100 + 800 = 900
         # 1000 - 100 + 900 = 1800
@@ -232,25 +287,25 @@ class DragonTigerTests(APITestCase):
 
     def test_06_result_history_and_leaderboard_endpoints(self):
         """Verifies GET result, GET history, and GET leaderboard."""
-        # Enter, bet, and deal
         r_room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        self.client.post(self.confirm_bet_url, {
+        c_res = self.client.post(self.confirm_bet_url, {
             "room_id": r_room['room_id'],
             "round_id": r_room['round_id'],
             "selection": "DRAGON",
             "bet_amount": 100
-        }, format='json')
+        }, format='json').data['data']
+        self._expire_shared_round(c_res['round_id'])
         self.client.post(self.deal_url, {
             "room_id": r_room['room_id'],
-            "round_id": r_room['round_id']
+            "round_id": c_res['round_id']
         }, format='json')
 
         # 1. Result endpoint
-        result_url = reverse('v1:dragon-tiger:result', kwargs={'round_id': r_room['round_id']})
+        result_url = reverse('v1:dragon-tiger:result', kwargs={'round_id': c_res['round_id']})
         res = self.client.get(result_url)
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         result_data = res.data.get('data', res.data)
-        self.assertEqual(result_data['round_id'], r_room['round_id'])
+        self.assertEqual(result_data['round_id'], c_res['round_id'])
         self.assertIn('result', result_data)
         self.assertIn('dragon_card', result_data)
         self.assertIn('tiger_card', result_data)
@@ -270,7 +325,14 @@ class DragonTigerTests(APITestCase):
     def test_07_duplicate_deal_is_idempotent(self):
         """A repeated deal for an already settled round must not 500."""
         room = self.client.post(self.enter_room_url, {}, format='json').data['data']
-        payload = {"room_id": room['room_id'], "round_id": room['round_id']}
+        c_res = self.client.post(self.confirm_bet_url, {
+            "room_id": room['room_id'],
+            "round_id": room['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 100
+        }, format='json').data['data']
+        self._expire_shared_round(c_res['round_id'])
+        payload = {"room_id": room['room_id'], "round_id": c_res['round_id']}
 
         first = self.client.post(self.deal_url, payload, format='json')
         self.assertEqual(first.status_code, status.HTTP_200_OK)
@@ -279,20 +341,27 @@ class DragonTigerTests(APITestCase):
         self.assertEqual(second.status_code, status.HTTP_200_OK)
         data = second.data.get('data', second.data)
         self.assertEqual(data['message'], 'Round was already settled')
-        self.assertEqual(data['round_id'], room['round_id'])
+        self.assertEqual(data['round_id'], c_res['round_id'])
         self.assertIn('next_round', data)
-        self.assertNotEqual(data['next_round']['round_id'], room['round_id'])
+        self.assertNotEqual(data['next_round']['round_id'], c_res['round_id'])
 
     def test_08_domain_validation_returns_400_not_500(self):
         """Domain rule violations (closed betting window) are client errors."""
         room = self.client.post(self.enter_room_url, {}, format='json').data['data']
+        c_res = self.client.post(self.confirm_bet_url, {
+            "room_id": room['room_id'],
+            "round_id": room['round_id'],
+            "selection": "DRAGON",
+            "bet_amount": 100
+        }, format='json').data['data']
+        self._expire_shared_round(c_res['round_id'])
         self.client.post(self.deal_url, {
-            "room_id": room['room_id'], "round_id": room['round_id']
+            "room_id": room['room_id'], "round_id": c_res['round_id']
         }, format='json')
 
         res = self.client.post(self.place_bet_url, {
             "room_id": room['room_id'],
-            "round_id": room['round_id'],
+            "round_id": c_res['round_id'],
             "selection": "DRAGON",
             "bet_amount": 100,
         }, format='json')

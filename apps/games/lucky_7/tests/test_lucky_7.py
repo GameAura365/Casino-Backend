@@ -51,8 +51,21 @@ class Lucky7GameTests(TestCase):
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.available_coins, Decimal('900.00'))
 
-        # Single EXACT_7 bet is the least-total side, so the automatic result
-        # settles on EXACT_7: dice (3, 4) -> total 7 -> 5x payout = 500.
+        # Opposing player stakes more on BELOW_7 and ABOVE_7 so EXACT_7 (100) is
+        # the least-total side across all 3 sides: dice (3, 4) -> total 7 -> 5x payout = 500.
+        other = User.objects.create_user(
+            username='lucky7_exact_other',
+            email='lucky7_exact_other@example.com',
+            phone='9998887773',
+            password='User@123',
+            role='USER',
+        )
+        other_wallet, _ = Wallet.objects.get_or_create(user=other)
+        other_wallet.available_coins = Decimal('1000.00')
+        other_wallet.save(update_fields=['available_coins'])
+        Lucky7Service.place_bet(other, Lucky7BetType.BELOW_7, Decimal('200.00'))
+        Lucky7Service.place_bet(other, Lucky7BetType.ABOVE_7, Decimal('200.00'))
+
         self._expire_round(bet_id)
         res_resp = self.client.get(f'/api/lucky7/{bet_id}/result/')
         self.assertEqual(res_resp.status_code, 200)

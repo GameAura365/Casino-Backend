@@ -13,14 +13,16 @@ from apps.games.views import (
     AdminBannerListCreateView,
     AdminBannerDetailView,
 )
+from apps.games.views.live_round_views import PublicLiveRoundStatusView
 
 app_name = 'games'
 
 urlpatterns = [
-    # Public Player Catalog
+    # Public Player Catalog & Live Cycle Status
     path('', PublicGameListView.as_view(), name='game-list'),
     path('public/', PublicGameListView.as_view(), name='game-public-list'),
     path('public/<str:game_id_or_slug>/', PublicGameDetailView.as_view(), name='game-public-detail'),
+    path('live-status/<str:game_type>/', PublicLiveRoundStatusView.as_view(), name='public-live-round-status'),
 
     # CMS Hero Banners
     path('banners/hero/', PublicHeroBannersView.as_view(), name='public-hero-banners'),

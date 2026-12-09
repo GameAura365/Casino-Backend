@@ -13,6 +13,7 @@ from apps.games.dragon_tiger.serializers import (
     EnterRoomRequestSerializer,
     PlaceBetRequestSerializer,
     ConfirmBetRequestSerializer,
+    UpdateBetRequestSerializer,
     DealRequestSerializer,
     BetHistorySerializer,
 )
@@ -101,6 +102,31 @@ class DragonTigerConfirmBetView(APIView):
         )
 
 
+class DragonTigerUpdateBetView(APIView):
+    """
+    POST /api/v1/dragon-tiger/update-bet/
+    Updates or adds a bet amount during the open 20s betting window.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = UpdateBetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = DragonTigerBetService.update_bet(
+            user=request.user,
+            room_id=serializer.validated_data['room_id'],
+            round_id=serializer.validated_data['round_id'],
+            selection=serializer.validated_data['selection'],
+            bet_amount=serializer.validated_data['bet_amount'],
+        )
+        return standard_response(
+            data=data,
+            message="Bet updated successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
 class DragonTigerDealView(APIView):
     """
     POST /api/v1/dragon-tiger/deal/
@@ -112,7 +138,7 @@ class DragonTigerDealView(APIView):
         serializer = DealRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        data = DragonTigerSettlementService.settle_round(
+        data = DragonTigerSettlementService.settle_current_round(
             room_id=serializer.validated_data['room_id'],
             round_id=serializer.validated_data['round_id'],
             user=request.user
@@ -132,6 +158,9 @@ class DragonTigerResultView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, round_id: int):
+        from apps.games.services.live_round_service import LiveRoundService
+        LiveRoundService.settle_if_due('DRAGON_TIGER')
+
         round_obj = DragonTigerRoundRepository.get_by_id(round_id)
         if not round_obj:
             raise EntityNotFoundException(message=f"Round #{round_id} not found.")
@@ -148,15 +177,21 @@ class DragonTigerResultView(APIView):
             for b in bets
         ]
 
+        lr = round_obj.live_round if round_obj.live_round_id else None
+        timer = round_obj.get_timer_state()
         data = {
             "round_id": round_obj.id,
             "round_number": round_obj.round_number,
+            "live_round_id": lr.round_id if lr else None,
             "room_id": round_obj.room_id,
             "status": round_obj.status,
             "result": round_obj.result,
+            "winning_side": (lr.winning_side if lr and lr.winning_side else round_obj.result) if round_obj.result != 'PENDING' else None,
             "dragon_card": round_obj.dragon_card,
             "tiger_card": round_obj.tiger_card,
             "sequence_outcome": round_obj.sequence_outcome,
+            "remaining_time": timer.get('declaration_remaining_seconds', 0),
+            "declaration_remaining_seconds": timer.get('declaration_remaining_seconds', 0),
             "started_at": round_obj.started_at,
             "completed_at": round_obj.completed_at,
             "user_bets": bets_data

@@ -31,7 +31,10 @@ class DragonTigerRoomService:
         if room.status != DragonTigerRoomStatus.ACTIVE:
             raise ValidationException(message="This game room is currently closed or under maintenance.")
 
-        # Ensure active betting round exists
+        from apps.games.services.live_round_service import LiveRoundService
+        LiveRoundService.settle_if_due('DRAGON_TIGER')
+
+        # Ensure active betting round exists (shared LiveGameRound if currently open)
         round_obj = DragonTigerRoundRepository.get_or_create_active_round(room)
         from apps.games.dragon_tiger.services.dragon_tiger_sync_service import DragonTigerSyncService
         snapshot = DragonTigerSyncService.build_round_snapshot(room, round_obj)
@@ -46,5 +49,6 @@ class DragonTigerRoomService:
             "max_bet": float(room.max_bet),
             "round_id": round_obj.id,
             "round_number": round_obj.round_number,
+            "live_round_id": round_obj.live_round.round_id if round_obj.live_round_id else None,
         }
 

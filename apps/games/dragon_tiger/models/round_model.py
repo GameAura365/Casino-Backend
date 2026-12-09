@@ -17,8 +17,6 @@ from ..constants import (
     DECLARATION_LOCKOUT_SECONDS,
 )
 from .room_model import DragonTigerRoom
-
-
 class DragonTigerRound(BaseModel):
     """
     Individual round / deal inside a Dragon Tiger Room.
@@ -29,6 +27,15 @@ class DragonTigerRound(BaseModel):
         on_delete=models.CASCADE,
         related_name='rounds',
         verbose_name="Game Room"
+    )
+    live_round = models.ForeignKey(
+        'games.LiveGameRound',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='dragon_tiger_rounds',
+        db_index=True,
+        verbose_name="Shared Live Round",
     )
     round_number = models.CharField(
         max_length=64,
@@ -137,6 +144,9 @@ class DragonTigerRound(BaseModel):
     @property
     def remaining_time(self) -> int:
         """Returns seconds remaining in current betting window (0 if expired)."""
+        if self.live_round_id:
+            state = self.live_round.get_timer_state()
+            return int(state.get('betting_remaining_seconds', 0))
         if self.status != DragonTigerRoundStatus.BETTING_OPEN:
             return 0
         now = timezone.now()
@@ -159,6 +169,8 @@ class DragonTigerRound(BaseModel):
         - After 17s (final 3 seconds), declaration is locked until settlement at 20s.
         """
         now = now or timezone.now()
+        if self.live_round_id:
+            return self._shared_timer_state(now=now)
         if self.status == DragonTigerRoundStatus.COMPLETED:
             return {
                 'phase': 'completed',
@@ -244,6 +256,41 @@ class DragonTigerRound(BaseModel):
             'can_declare_result': False,
             'declaration_remaining_seconds': MANAGER_DECLARE_WINDOW_SECONDS,
             'declaration_status': 'WAITING',
+        }
+
+    def _shared_timer_state(self, now=None) -> dict:
+        """Map the owning ``LiveGameRound`` schedule (20s / 10s / 30s)."""
+        now = now or timezone.now()
+        lr = self.live_round
+        state = lr.get_timer_state(now=now)
+        betting_open = bool(state.get('betting_open'))
+        can_declare = bool(state.get('can_declare'))
+        if lr.status == lr.Status.COMPLETED:
+            phase = 'completed'
+        elif lr.status == lr.Status.CANCELLED:
+            phase = 'cancelled'
+        elif betting_open:
+            phase = 'betting'
+        elif can_declare:
+            phase = 'declaration'
+        else:
+            phase = 'result'
+        user_rem = (
+            state.get('betting_remaining_seconds', 0)
+            if betting_open
+            else state.get('round_remaining_seconds', 0)
+        )
+        return {
+            'phase': phase,
+            'visible_in_manager': True,
+            'deal_now_remaining_seconds': 0,
+            'betting_remaining_seconds': state.get('betting_remaining_seconds', 0),
+            'user_remaining_seconds': user_rem,
+            'game_remaining_seconds': user_rem,
+            'manager_remaining_seconds': state.get('declaration_remaining_seconds', 0),
+            'can_declare_result': can_declare,
+            'declaration_remaining_seconds': state.get('declaration_remaining_seconds', 0),
+            'declaration_status': state.get('declaration_status', 'CLOSED'),
         }
 
     def __str__(self):

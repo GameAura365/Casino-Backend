@@ -4,11 +4,29 @@ Admin Live Rounds & Result Declaration Views:
 - POST /api/admin/live-rounds/declare/ -> Admin declares winning side for a live round
 """
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 from apps.accounts.permissions import IsAdminOrManagerRole
 from apps.games.services.result_control_service import GameResultControlService
 from core.exceptions import EntityNotFoundException, ValidationException
 from core.utils import standard_response
+
+
+class PublicLiveRoundStatusView(APIView):
+    """GET /api/games/live-status/<game_type>/ - Shared betting window state for players."""
+    permission_classes = [AllowAny]
+
+    def get(self, request, game_type: str):
+        from apps.games.services.live_round_service import LiveRoundService
+
+        user = request.user if getattr(request.user, 'is_authenticated', False) else None
+        snap = LiveRoundService.snapshot(game_type, user=user)
+        return standard_response(
+            success=True,
+            message="Live round status retrieved successfully.",
+            data=snap,
+            status_code=status.HTTP_200_OK,
+        )
 
 
 class AdminLiveRoundListView(APIView):
@@ -43,11 +61,17 @@ class AdminLiveRoundDeclareView(APIView):
 
         try:
             gt_norm = str(game_type).strip().upper().replace('-', '_')
-            if gt_norm in ('DRAGON_TIGER', 'DRAGONTIGER', 'DT') and str(round_id).isdigit():
+            if gt_norm in ('DRAGON_TIGER', 'DRAGONTIGER', 'DT'):
                 from apps.games.dragon_tiger.models import DragonTigerRound
                 from apps.games.dragon_tiger.services import DragonTigerSyncService
-                dt_round = DragonTigerRound.objects.filter(id=int(round_id)).first()
-                if dt_round and dt_round.deal_now_started_at is not None:
+                from apps.games.services.live_round_service import LiveRoundService
+
+                dt_round = (
+                    DragonTigerRound.objects.filter(id=int(round_id)).first()
+                    if str(round_id).isdigit()
+                    else None
+                )
+                if dt_round and dt_round.live_round_id is None and dt_round.deal_now_started_at is not None:
                     snapshot = DragonTigerSyncService.declare_result(
                         admin_user=request.user,
                         room_id=dt_round.room_id,
@@ -66,6 +90,20 @@ class AdminLiveRoundDeclareView(APIView):
                         },
                         status_code=status.HTTP_200_OK,
                     )
+
+                lr = LiveRoundService.declare('DRAGON_TIGER', round_id, winning_side, manager_user=request.user)
+                return standard_response(
+                    success=True,
+                    message=f"Result '{lr.winning_side}' set for DRAGON_TIGER #{lr.round_id}.",
+                    data={
+                        "game_type": "DRAGON_TIGER",
+                        "round_id": lr.round_id,
+                        "admin_result": lr.winning_side,
+                        "status": "DECLARED",
+                        "outcome_source": lr.outcome_source,
+                    },
+                    status_code=status.HTTP_200_OK,
+                )
 
             obj = GameResultControlService.admin_declare_result(
                 admin_user=request.user,

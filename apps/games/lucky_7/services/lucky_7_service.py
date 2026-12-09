@@ -79,7 +79,7 @@ class Lucky7Service:
             side = (bet.bet_type or '').upper()
             totals[side] = totals.get(side, Decimal('0.00')) + Decimal(str(bet.bet_amount or 0))
             counts[side] = counts.get(side, 0) + 1
-        return LiveGameRound.pick_least_total_side(totals, counts)
+        return LiveGameRound.pick_least_total_side(totals, counts, game_type='LUCKY_7')
 
     @classmethod
     @transaction.atomic
@@ -162,6 +162,105 @@ class Lucky7Service:
             reference_id=bet_id,
             description=f"Lucky 7 Bet ({bet_type_clean}) - {bet_id}",
         )
+
+        state = live_round.get_timer_state(now=now)
+        return {
+            "betId": bet.bet_id,
+            "roundId": live_round.round_id,
+            "betType": bet.bet_type,
+            "betAmount": float(bet.bet_amount),
+            "countdown": state['declaration_remaining_seconds'],
+            "bettingCountdown": state['betting_remaining_seconds'],
+            "declarationCountdown": state['declaration_remaining_seconds'],
+            "roundCountdown": state['round_remaining_seconds'],
+            "bettingOpen": state['betting_open'],
+            "status": "STARTED",
+            "walletBalance": float(wallet.available_coins),
+        }
+
+    @classmethod
+    @transaction.atomic
+    def update_bet(cls, user, bet_id: str, bet_type: str, bet_amount: Decimal) -> dict:
+        """Update an existing pending Lucky 7 bet while the 20s betting window is open."""
+        bet_type_clean = (bet_type or '').strip().upper()
+        if bet_type_clean not in (Lucky7BetType.BELOW_7, Lucky7BetType.EXACT_7, Lucky7BetType.ABOVE_7):
+            raise ValidationError({"bet_type": "Invalid bet type. Choose BELOW_7, EXACT_7, or ABOVE_7."})
+
+        if bet_amount is None or bet_amount <= Decimal('0.00'):
+            raise ValidationError({"bet_amount": "Bet amount must be greater than 0."})
+        if bet_amount < MIN_BET_AMOUNT or bet_amount > MAX_BET_AMOUNT:
+            raise ValidationError({
+                "bet_amount": f"Bet amount must be between {MIN_BET_AMOUNT} and {MAX_BET_AMOUNT}."
+            })
+
+        from apps.games.services.game_config_guard import GameConfigGuard
+        try:
+            GameConfigGuard.validate_game_bet('lucky-7', bet_amount)
+        except Exception as exc:
+            raise ValidationError({"bet_amount": getattr(exc, 'message', str(exc))})
+
+        bet = Lucky7Bet.objects.select_for_update().filter(bet_id=bet_id, user=user).first()
+        if not bet:
+            raise NotFound("Lucky 7 bet not found.")
+        if bet.win_status != Lucky7WinStatus.PENDING:
+            raise ValidationError({"detail": "This bet has already been settled."})
+
+        now = timezone.now()
+        live_round = bet.live_round
+        if not live_round or live_round.status != LiveGameRound.Status.BETTING_OPEN or now >= live_round.betting_closes_at:
+            raise ValidationError({"detail": "Betting window for this round has closed; bet can no longer be changed."})
+
+        wallet = Wallet.objects.select_for_update().filter(user=user).first()
+        if not wallet:
+            raise ValidationError({"wallet": "User wallet not found."})
+        if wallet.is_locked:
+            raise ValidationError({"wallet": "Your wallet is currently locked."})
+
+        diff = bet_amount - bet.bet_amount
+        balance_before = wallet.available_coins
+        if diff > Decimal('0.00'):
+            if wallet.available_coins < diff:
+                raise ValidationError({
+                    "bet_amount": f"Insufficient wallet balance. Available: {wallet.available_coins}, Required: {diff}."
+                })
+            wallet.available_coins -= diff
+            wallet.save(update_fields=['available_coins', 'updated_at'])
+            WalletTransaction.objects.create(
+                wallet=wallet,
+                user=user,
+                transaction_type=WalletTransaction.TransactionType.DEBIT,
+                category=WalletTransaction.Category.GAME_BET,
+                amount=diff,
+                available_balance_before=balance_before,
+                available_balance_after=wallet.available_coins,
+                locked_balance_before=wallet.locked_coins,
+                locked_balance_after=wallet.locked_coins,
+                reference_id=bet.bet_id,
+                description=f"Lucky 7 Bet Updated +{diff} ({bet_type_clean}) - {bet.bet_id}",
+            )
+        elif diff < Decimal('0.00'):
+            refund = -diff
+            wallet.available_coins += refund
+            wallet.save(update_fields=['available_coins', 'updated_at'])
+            WalletTransaction.objects.create(
+                wallet=wallet,
+                user=user,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                category=WalletTransaction.Category.REFUND,
+                amount=refund,
+                available_balance_before=balance_before,
+                available_balance_after=wallet.available_coins,
+                locked_balance_before=wallet.locked_coins,
+                locked_balance_after=wallet.locked_coins,
+                reference_id=bet.bet_id,
+                description=f"Lucky 7 Bet Adjusted -{refund} ({bet_type_clean}) - {bet.bet_id}",
+            )
+
+        bet.bet_type = bet_type_clean
+        bet.bet_amount = bet_amount
+        bet.save(update_fields=['bet_type', 'bet_amount', 'updated_at'])
+
+        transaction.on_commit(lambda: LiveRoundService._notify_manager_live('LUCKY_7'))
 
         state = live_round.get_timer_state(now=now)
         return {

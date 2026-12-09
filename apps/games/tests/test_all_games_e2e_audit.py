@@ -153,9 +153,8 @@ class AllCasinoGamesE2EAuditTests(APITestCase):
         )
         self.assertEqual(confirm_res.status_code, status.HTTP_201_CREATED)
 
-        # Player triggers the authoritative Deal Now countdown. Declaration only
-        # opens after the 2s countdown, so fast-forward the persisted timestamps
-        # to a point inside the manager declaration window.
+        # Player triggers Deal Now; shift the shared LiveGameRound timestamps into
+        # its 10s declaration window (t = 20..30s) so Admin can declare a winner.
         deal_now_res = self.client.post(
             '/api/v1/dragon-tiger/deal-now/',
             {'room_id': room_id, 'round_id': round_id},
@@ -164,15 +163,25 @@ class AllCasinoGamesE2EAuditTests(APITestCase):
         self.assertEqual(deal_now_res.status_code, status.HTTP_200_OK)
 
         dt_round = DragonTigerRound.objects.get(id=round_id)
-        now = timezone.now()
-        dt_round.deal_now_started_at = now - timedelta(seconds=8)
-        dt_round.game_started_at = now - timedelta(seconds=6)
-        dt_round.declaration_deadline = dt_round.game_started_at + timedelta(seconds=15)
-        dt_round.declaration_locked = False
-        dt_round.save(update_fields=[
-            'deal_now_started_at', 'game_started_at',
-            'declaration_deadline', 'declaration_locked',
-        ])
+        if dt_round.live_round_id:
+            from apps.games.models import LiveGameRound
+            now = timezone.now()
+            LiveGameRound.objects.filter(pk=dt_round.live_round_id).update(
+                betting_started_at=now - timedelta(seconds=25),
+                betting_closes_at=now - timedelta(seconds=5),
+                declaration_deadline=now + timedelta(seconds=5),
+                round_ends_at=now + timedelta(seconds=5),
+            )
+        else:
+            now = timezone.now()
+            dt_round.deal_now_started_at = now - timedelta(seconds=8)
+            dt_round.game_started_at = now - timedelta(seconds=6)
+            dt_round.declaration_deadline = dt_round.game_started_at + timedelta(seconds=15)
+            dt_round.declaration_locked = False
+            dt_round.save(update_fields=[
+                'deal_now_started_at', 'game_started_at',
+                'declaration_deadline', 'declaration_locked',
+            ])
 
         # Admin views room & declares DRAGON win
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {admin_token}')

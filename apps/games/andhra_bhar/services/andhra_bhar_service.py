@@ -362,6 +362,86 @@ class AndhraBharService:
         }
 
     @classmethod
+    @transaction.atomic
+    def update_bet(
+        cls,
+        user,
+        game_id: str,
+        selection: str,
+        bet_amount: Any,
+    ) -> Dict[str, Any]:
+        """Update selection and/or bet amount while the 20s betting window is open."""
+        clean_selection = (selection or '').strip().upper()
+        if clean_selection not in [c[0] for c in AndhraBharSelection.choices]:
+            raise ValidationException(message="Invalid selection. Please choose either 'ANDHRA' or 'BHAR'.")
+
+        try:
+            amount = Decimal(str(bet_amount))
+        except Exception:
+            raise ValidationException(message="Please set a valid bet amount.")
+
+        if amount < MIN_BET_AMOUNT:
+            raise ValidationException(message=f"Minimum bet amount is ₹{MIN_BET_AMOUNT}.")
+
+        from apps.games.services.game_config_guard import GameConfigGuard
+        GameConfigGuard.validate_game_bet('andar-bahar', amount)
+
+        game_round = AndhraBharRepository.get_by_game_id(game_id, lock=True)
+        if not game_round:
+            raise EntityNotFoundException(message=f"Game round '{game_id}' not found.")
+        if game_round.user_id != user.id:
+            raise PermissionDeniedException(message="This game round belongs to another player.")
+        if game_round.game_status != GameRoundStatus.STARTED:
+            raise ValidationException(message="This game round is already settled.")
+
+        now = timezone.now()
+        lr = game_round.live_round
+        if not lr or lr.status != LiveGameRound.Status.BETTING_OPEN or now >= lr.betting_closes_at:
+            raise ValidationException(message="Betting window for this round has closed; bet can no longer be changed.")
+
+        diff = amount - game_round.bet_amount
+        if diff > Decimal('0.00'):
+            wallet, _tx = WalletService.debit_coins(
+                user=user,
+                amount=diff,
+                category=WalletTransaction.Category.GAME_BET,
+                reference_id=f"AB-{game_round.game_id}",
+                description=f"Andhra Bhar Bet Updated +{diff} on {clean_selection} (Game #{game_round.game_id})",
+            )
+        elif diff < Decimal('0.00'):
+            wallet, _tx = WalletService.credit_coins(
+                user=user,
+                amount=-diff,
+                category=WalletTransaction.Category.REFUND,
+                reference_id=f"AB-{game_round.game_id}",
+                description=f"Andhra Bhar Bet Adjusted {-diff} on {clean_selection} (Game #{game_round.game_id})",
+            )
+        else:
+            wallet = WalletService.get_or_create_wallet(user)
+
+        game_round.selected_side = clean_selection
+        game_round.bet_amount = amount
+        game_round.save(update_fields=['selected_side', 'bet_amount', 'updated_at'])
+
+        transaction.on_commit(lambda: LiveRoundService._notify_manager_live('ANDHRA_BHAR'))
+
+        state = lr.get_timer_state(now=now)
+        return {
+            "gameId": game_round.game_id,
+            "roundId": lr.round_id,
+            "status": game_round.game_status,
+            "countdown": state['declaration_remaining_seconds'],
+            "bettingCountdown": state['betting_remaining_seconds'],
+            "declarationCountdown": state['declaration_remaining_seconds'],
+            "roundCountdown": state['round_remaining_seconds'],
+            "bettingOpen": state['betting_open'],
+            "selection": game_round.selected_side,
+            "betAmount": float(game_round.bet_amount),
+            "walletBalance": float(wallet.available_coins),
+            "jokerCard": game_round.joker_card,
+        }
+
+    @classmethod
     def get_game_status(cls, game_id: str, user=None) -> Dict[str, Any]:
         """Fetches live countdown and status for a game (shared round aware)."""
         game_round = AndhraBharRepository.get_by_game_id(game_id)
@@ -443,7 +523,9 @@ class AndhraBharService:
                     side = (b.selected_side or '').upper()
                     totals[side] = totals.get(side, Decimal('0.00')) + Decimal(str(b.bet_amount or 0))
                     counts[side] = counts.get(side, 0) + 1
-                winning_side = live_round.winning_side or LiveGameRound.pick_least_total_side(totals, counts)
+                winning_side = live_round.winning_side or LiveGameRound.pick_least_total_side(
+                    totals, counts, game_type='ANDHRA_BHAR'
+                )
             else:
                 state = live_round.get_timer_state(now=now)
                 return {

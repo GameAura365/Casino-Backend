@@ -13,14 +13,14 @@ class CreateGameRequestSerializer(serializers.Serializer):
     - userId / user_id (optional, uses request.user if omitted)
     - selection / selectedSide
     - betAmount / bet_amount
-    - countdown (optional, 5-10s)
+    - countdown (optional, 1-60s)
     """
     userId = serializers.CharField(required=False, allow_null=True, default=None)
     user_id = serializers.CharField(required=False, allow_null=True, default=None)
     selection = serializers.CharField(required=True)
     betAmount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=None)
     bet_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=None)
-    countdown = serializers.IntegerField(required=False, default=DEFAULT_COUNTDOWN_SECONDS, min_value=5, max_value=10)
+    countdown = serializers.IntegerField(required=False, default=DEFAULT_COUNTDOWN_SECONDS, min_value=1, max_value=60)
 
     def validate_selection(self, value):
         clean = (value or '').strip().upper()
@@ -38,6 +38,28 @@ class CreateGameRequestSerializer(serializers.Serializer):
             raise serializers.ValidationError({"betAmount": "Please set a bet amount before starting the game."})
         if amt <= Decimal('0.00'):
             raise serializers.ValidationError({"betAmount": "Please set a bet amount before starting the game."})
+        attrs['resolved_bet_amount'] = amt
+        return attrs
+
+
+class UpdateGameBetSerializer(serializers.Serializer):
+    selection = serializers.CharField(required=True)
+    betAmount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=None)
+    bet_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=None)
+
+    def validate_selection(self, value):
+        clean = (value or '').strip().upper()
+        allowed = [c[0] for c in AndhraBharSelection.choices]
+        if clean not in allowed:
+            raise serializers.ValidationError(f"Invalid selection '{value}'. Must be one of {allowed}.")
+        return clean
+
+    def validate(self, attrs):
+        amt = attrs.get('betAmount')
+        if amt is None:
+            amt = attrs.get('bet_amount')
+        if amt is None or amt <= Decimal('0.00'):
+            raise serializers.ValidationError({"betAmount": "Please set a valid bet amount."})
         attrs['resolved_bet_amount'] = amt
         return attrs
 

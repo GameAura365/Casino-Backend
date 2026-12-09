@@ -429,28 +429,55 @@ class AdminCasinoRoomDeclareView(APIView):
             )
 
         try:
-            if gt == 'DRAGON_TIGER' and str(room_id).isdigit() and str(round_id).isdigit():
+            if gt == 'DRAGON_TIGER':
+                from apps.games.dragon_tiger.models import DragonTigerRound
                 from apps.games.dragon_tiger.services import DragonTigerSyncService
-                snapshot = DragonTigerSyncService.declare_result(
-                    admin_user=request.user,
-                    room_id=int(room_id),
-                    round_id=int(round_id),
-                    winning_side=winning_side,
+                from apps.games.services.live_round_service import LiveRoundService
+
+                dt_round = (
+                    DragonTigerRound.objects.filter(id=int(round_id)).first()
+                    if str(round_id).isdigit()
+                    else DragonTigerRound.objects.filter(round_number=round_id).first()
                 )
+                if dt_round and dt_round.live_round_id is None:
+                    snapshot = DragonTigerSyncService.declare_result(
+                        admin_user=request.user,
+                        room_id=int(room_id) if str(room_id).isdigit() else dt_round.room_id,
+                        round_id=dt_round.id,
+                        winning_side=winning_side,
+                    )
+                    logger.info(
+                        "[ADMIN RESULT DECLARATION] admin=%s game=%s room=%s round=%s result=%s",
+                        request.user.username, gt, room_id, round_id, snapshot['declared_result'],
+                    )
+                    return standard_response(
+                        data={
+                            'game_type': 'DRAGON_TIGER',
+                            'room_id': room_id,
+                            'round_id': str(snapshot['round_id']),
+                            'admin_result': snapshot['declared_result'],
+                            'status': 'DECLARED',
+                            **snapshot,
+                        },
+                        message=f"Result '{snapshot['declared_result']}' declared for DRAGON_TIGER room {room_id} (#{snapshot['round_id']}).",
+                        status_code=status.HTTP_200_OK,
+                    )
+
+                lr = LiveRoundService.declare('DRAGON_TIGER', round_id, winning_side, manager_user=request.user)
                 logger.info(
                     "[ADMIN RESULT DECLARATION] admin=%s game=%s room=%s round=%s result=%s",
-                    request.user.username, gt, room_id, round_id, snapshot['declared_result'],
+                    request.user.username, gt, room_id, lr.round_id, lr.winning_side,
                 )
                 return standard_response(
                     data={
                         'game_type': 'DRAGON_TIGER',
                         'room_id': room_id,
-                        'round_id': str(snapshot['round_id']),
-                        'admin_result': snapshot['declared_result'],
+                        'round_id': lr.round_id,
+                        'admin_result': lr.winning_side,
                         'status': 'DECLARED',
-                        **snapshot,
+                        'outcome_source': lr.outcome_source,
                     },
-                    message=f"Result '{snapshot['declared_result']}' declared for DRAGON_TIGER room {room_id} (#{snapshot['round_id']}).",
+                    message=f"Result '{lr.winning_side}' declared for DRAGON_TIGER room {room_id} (#{lr.round_id}).",
                     status_code=status.HTTP_200_OK,
                 )
 

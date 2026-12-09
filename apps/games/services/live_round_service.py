@@ -1,5 +1,5 @@
 """
-Shared casino round orchestration for Andhra Bhar and Lucky 7.
+Shared casino round orchestration for Dragon Tiger, Andhra Bhar and Lucky 7.
 
 Teen Patti is intentionally **not** part of this cycle anymore: it keeps its
 legacy poker table flow.  The ``TEENPATTI`` enum value remains for backwards
@@ -9,10 +9,11 @@ Cycle (per ``LiveGameRound``):
 
 * ``t = 0``   Deal Now opens a shared round.
 * ``t = 20``  Betting closes; no new joins/bets are accepted.
-* ``t = 25``  Manager declaration deadline. If no manager/administrator has
-              declared a winner, the round auto-settles to the side with the
-              **least total stake**.
-* ``t = 30``  Round ends / result display finishes.
+* ``t = 35``  Manager declaration deadline (the 15 second window is
+              t = 20s .. t = 35s). If no manager/administrator has declared a
+              winner, the round auto-settles to the side with the **least
+              total stake**.
+* ``t = 35``  Round ends / result display finishes.
 
 Settlement is lazy: whenever a relevant endpoint (live engines, status,
 result, place bet, deal, declare) is polled we settle any round whose
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 AB = LiveGameRound.GameType.ANDHRA_BHAR
 L7 = LiveGameRound.GameType.LUCKY_7
+DT = LiveGameRound.GameType.DRAGON_TIGER
 TP = LiveGameRound.GameType.TEENPATTI
 
 GAME_SLUG_MAP = {
@@ -42,6 +44,10 @@ GAME_SLUG_MAP = {
     'lucky_7': L7,
     'lucky-7': L7,
     'lucky7': L7,
+    'dragon_tiger': DT,
+    'dragon-tiger': DT,
+    'dragontiger': DT,
+    'dt': DT,
     'teenpatti': TP,
     'teen_patti': TP,
     'teen-patti': TP,
@@ -53,6 +59,7 @@ GAME_SLUG_MAP = {
 GAME_SLUGS_BY_TYPE = {
     AB: ['andar-bahar', 'andhar-bahar', 'andhra-bhar', 'andhra_bhar'],
     L7: ['lucky-7', 'lucky_7', 'lucky7'],
+    DT: ['dragon-tiger', 'dragontiger', 'dragon_tiger'],
     TP: ['teen-patti', 'teen-patti-master', 'teenpatti', 'teen_patti'],
 }
 
@@ -70,20 +77,17 @@ class LiveRoundService:
     # ------------------------------------------------------------------
     @classmethod
     def open_or_join(cls, game_type: str, now=None) -> LiveGameRound:
-        """Return the currently open round, creating one on the first Deal Now.
+        """Return the currently open 20s betting round, or open a new one.
 
-        A new round is only created when no round is currently live.  If the
-        latest round is still inside its declaration/result window its 20 second
-        betting window has already closed, so new bets are rejected instead of
-        silently spinning up an overlapping round.  A stale round whose 25 second
-        declaration window has fully elapsed is settled first so the next Deal
-        Now can open a fresh round.
+        Every player pressing Deal Now within the 20s betting window joins the
+        same ``LiveGameRound``. Once 20 seconds have elapsed for that round,
+        it transitions to ``DECLARATION`` (for the manager's 15s declaration
+        window) and the next Deal Now immediately opens a fresh shared round.
         """
         gt = normalize_game_type(game_type)
         now = now or timezone.now()
 
-        # Housekeeping: settle any expired round up-front so it never blocks the
-        # next Deal Now when no other endpoint happened to poll it first.
+        # Housekeeping: settle any expired round up-front.
         cls.settle_if_due(gt, now=now)
 
         with transaction.atomic():
@@ -98,49 +102,96 @@ class LiveRoundService:
                 LiveGameRound.objects.select_for_update()
                 .filter(
                     game_type=gt,
-                    status__in=[
-                        LiveGameRound.Status.BETTING_OPEN,
-                        LiveGameRound.Status.DECLARATION,
-                    ],
+                    status=LiveGameRound.Status.BETTING_OPEN,
                 )
                 .order_by('-betting_started_at', '-id')
                 .first()
             )
             if current:
-                if now >= current.declaration_deadline:
-                    # Defensive: settle then open the next round.
-                    cls._auto_settle(current, now=now)
-                    return LiveGameRound.create_for_game(gt, now=now)
-                if (
-                    current.status == LiveGameRound.Status.BETTING_OPEN
-                    and now < current.betting_closes_at
-                ):
+                if now < current.betting_closes_at:
                     return current
-                from core.exceptions import ValidationException
-                raise ValidationException(
-                    message="Betting is closed for this round. Wait for the result, then press Deal Now to start the next round."
+                if now >= current.declaration_deadline:
+                    cls._auto_settle(current, now=now)
+                else:
+                    # Hand this round off to the 15s Manager declaration window
+                    # so a fresh 20s betting round can start immediately.
+                    current.status = LiveGameRound.Status.DECLARATION
+                    current.save(update_fields=['status'])
+
+            created = LiveGameRound.create_for_game(gt, now=now)
+            transaction.on_commit(lambda g=gt: cls._notify_manager_live(g))
+            return created
+
+    @staticmethod
+    def _notify_manager_live(game_type: str) -> None:
+        try:
+            from asgiref.sync import async_to_sync
+            from channels.layers import get_channel_layer
+
+            layer = get_channel_layer()
+            if layer is not None:
+                async_to_sync(layer.group_send)(
+                    'casino_manager_live',
+                    {
+                        'type': 'dragon_tiger_broadcast',
+                        'payload': {'type': 'live_round_started', 'game_type': game_type},
+                    },
                 )
-            return LiveGameRound.create_for_game(gt, now=now)
+        except Exception:
+            pass
 
     @classmethod
-    def current_round(cls, game_type: str, now=None) -> Optional[LiveGameRound]:
-        """Active round if one is live, otherwise the most recent result."""
+    def current_betting_round(cls, game_type: str, now=None) -> Optional[LiveGameRound]:
+        """Return the currently open 20s betting round, if any."""
         gt = normalize_game_type(game_type)
         now = now or timezone.now()
         cls.settle_if_due(gt, now=now)
-
-        active = (
+        return (
             LiveGameRound.objects
             .filter(
                 game_type=gt,
-                status__in=[LiveGameRound.Status.BETTING_OPEN, LiveGameRound.Status.DECLARATION],
-                round_ends_at__gte=now,
+                status=LiveGameRound.Status.BETTING_OPEN,
+                betting_closes_at__gt=now,
             )
             .order_by('-betting_started_at', '-id')
             .first()
         )
-        if active:
-            return active
+
+    @classmethod
+    def current_round(cls, game_type: str, now=None) -> Optional[LiveGameRound]:
+        """Priority: undeclared round in its 15s declaration window -> open betting round -> recent result."""
+        gt = normalize_game_type(game_type)
+        now = now or timezone.now()
+        cls.settle_if_due(gt, now=now)
+
+        declaring = (
+            LiveGameRound.objects
+            .filter(
+                game_type=gt,
+                status__in=[LiveGameRound.Status.BETTING_OPEN, LiveGameRound.Status.DECLARATION],
+                betting_closes_at__lte=now,
+                declaration_deadline__gt=now,
+                winning_side='',
+            )
+            .order_by('declaration_deadline', 'id')
+            .first()
+        )
+        if declaring:
+            return declaring
+
+        betting = (
+            LiveGameRound.objects
+            .filter(
+                game_type=gt,
+                status=LiveGameRound.Status.BETTING_OPEN,
+                betting_closes_at__gt=now,
+            )
+            .order_by('-betting_started_at', '-id')
+            .first()
+        )
+        if betting:
+            return betting
+
         return (
             LiveGameRound.objects
             .filter(
@@ -157,7 +208,7 @@ class LiveRoundService:
     # ------------------------------------------------------------------
     @classmethod
     def settle_if_due(cls, game_type: str = None, now=None) -> int:
-        """Settle every round whose 25s manager window has elapsed."""
+        """Settle every round whose manager declaration window has elapsed."""
         now = now or timezone.now()
         qs = LiveGameRound.objects.filter(
             status__in=[LiveGameRound.Status.BETTING_OPEN, LiveGameRound.Status.DECLARATION],
@@ -197,7 +248,7 @@ class LiveRoundService:
             if not bets:
                 cls._cancel(lr, 'No bets placed during the betting window.')
                 return
-            side = LiveGameRound.pick_least_total_side(totals, counts)
+            side = LiveGameRound.pick_least_total_side(totals, counts, game_type=AB)
             AndhraBharService.settle_live_round(lr, side, outcome_source='AUTO')
 
         elif lr.game_type == L7:
@@ -214,8 +265,31 @@ class LiveRoundService:
             if not bets:
                 cls._cancel(lr, 'No bets placed during the betting window.')
                 return
-            side = LiveGameRound.pick_least_total_side(totals, counts)
+            side = LiveGameRound.pick_least_total_side(totals, counts, game_type=L7)
             Lucky7Service.settle_live_round(lr, side, outcome_source='AUTO')
+
+        elif lr.game_type == DT:
+            from apps.games.dragon_tiger.models import DragonTigerBet
+            from apps.games.dragon_tiger.constants import DragonTigerWinStatus
+            from apps.games.dragon_tiger.services.dragon_tiger_settlement_service import (
+                DragonTigerSettlementService,
+            )
+
+            bets = list(DragonTigerBet.objects.filter(
+                round__live_round=lr,
+                win_status=DragonTigerWinStatus.PENDING,
+            ))
+            totals = {}
+            counts = {}
+            for bet in bets:
+                side = (bet.selection or '').upper()
+                totals[side] = totals.get(side, Decimal('0.00')) + Decimal(str(bet.amount or 0))
+                counts[side] = counts.get(side, 0) + 1
+            if not bets:
+                cls._cancel(lr, 'No bets placed during the betting window.')
+                return
+            side = LiveGameRound.pick_least_total_side(totals, counts, game_type=DT)
+            DragonTigerSettlementService.settle_live_round(lr, side, outcome_source='AUTO')
 
         elif lr.game_type == TP:
             # Teen Patti was reverted to its legacy table flow; cancel any
@@ -246,6 +320,10 @@ class LiveRoundService:
                 lr = LiveGameRound.objects.select_for_update().filter(
                     game_type=gt, id=int(round_id)
                 ).first()
+            if not lr and gt == DT and str(round_id).isdigit():
+                lr = LiveGameRound.objects.select_for_update().filter(
+                    game_type=gt, dragon_tiger_rounds__id=int(round_id)
+                ).first()
         if not lr:
             lr = cls.current_round(gt, now=now)
         if not lr:
@@ -258,7 +336,7 @@ class LiveRoundService:
             raise ValidationException(message="This round has already been settled.")
         if now > lr.declaration_deadline:
             from core.exceptions import ValidationException
-            raise ValidationException(message="The 25-second manager declaration window has closed.")
+            raise ValidationException(message="The 15-second manager declaration window has closed.")
 
         canonical = (winning_side or '').strip()
 
@@ -277,6 +355,18 @@ class LiveRoundService:
                 raise ValidationException(message=f"Invalid winning side '{winning_side}' for Lucky 7.")
             from apps.games.lucky_7.services.lucky_7_service import Lucky7Service
             Lucky7Service.settle_live_round(lr, side, outcome_source='MANAGER', declared_by=manager_user)
+
+        elif gt == DT:
+            side = canonical.upper()
+            if side not in ('DRAGON', 'TIGER', 'TIE'):
+                from core.exceptions import ValidationException
+                raise ValidationException(message=f"Invalid winning side '{winning_side}' for Dragon Tiger.")
+            from apps.games.dragon_tiger.services.dragon_tiger_settlement_service import (
+                DragonTigerSettlementService,
+            )
+            DragonTigerSettlementService.settle_live_round(
+                lr, side, outcome_source='MANAGER', declared_by=manager_user
+            )
 
         elif gt == TP:
             from core.exceptions import ValidationException
@@ -305,6 +395,7 @@ class LiveRoundService:
                 'phase': 'IDLE',
                 'status': 'IDLE',
                 'betting_open': False,
+                'betting_closed': False,
                 'betting_remaining_seconds': 0,
                 'manager_remaining_seconds': 0,
                 'declaration_remaining_seconds': 0,
@@ -320,6 +411,8 @@ class LiveRoundService:
             'round_id': lr.round_id,
             'round_db_id': lr.id,
             'game_type': lr.game_type,
+            'betting_closed': False,
+            'wait_remaining_seconds': data.get('declaration_remaining_seconds', 0),
             'winning_side': lr.winning_side,
             'outcome_source': lr.outcome_source,
             'betting_started_at': lr.betting_started_at.isoformat(),
@@ -356,6 +449,20 @@ class LiveRoundService:
                     }
                     for b in Lucky7Bet.objects.filter(live_round=lr, user=user)
                 ]
+        elif gt == DT:
+            data['spot_totals'] = cls._dt_totals(lr)
+            if user is not None and getattr(user, 'is_authenticated', False):
+                from apps.games.dragon_tiger.models import DragonTigerBet
+                data['user_bets'] = [
+                    {
+                        'bet_id': b.id,
+                        'selection': b.selection,
+                        'amount': float(b.amount),
+                        'result': lr.winning_side or 'PENDING',
+                        'status': b.win_status,
+                    }
+                    for b in DragonTigerBet.objects.filter(round__live_round=lr, user=user)
+                ]
         elif gt == TP:
             # Teen Patti runs on its legacy table flow, not the shared round.
             data['players'] = []
@@ -388,6 +495,21 @@ class LiveRoundService:
             if side in out:
                 out[side]['bets_count'] += 1
                 out[side]['total_coins'] += float(b.bet_amount or 0)
+        return out
+
+    @staticmethod
+    def _dt_totals(lr) -> Dict[str, Dict[str, Any]]:
+        from apps.games.dragon_tiger.models import DragonTigerBet
+        out = {
+            'DRAGON': {'bets_count': 0, 'total_coins': 0.0},
+            'TIGER': {'bets_count': 0, 'total_coins': 0.0},
+            'TIE': {'bets_count': 0, 'total_coins': 0.0},
+        }
+        for b in DragonTigerBet.objects.filter(round__live_round=lr):
+            side = (b.selection or '').upper()
+            if side in out:
+                out[side]['bets_count'] += 1
+                out[side]['total_coins'] += float(b.amount or 0)
         return out
 
     # ------------------------------------------------------------------

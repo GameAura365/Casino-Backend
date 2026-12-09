@@ -4,29 +4,24 @@ Unified Casino Manager Live Engines Service.
 Provides real-time synchronized round state across Dragon Tiger, Andar Bahar,
 Lucky 7, Teen Patti and Rummy directly from MySQL.
 
-Andar Bahar and Lucky 7 use the shared
+Dragon Tiger, Andar Bahar and Lucky 7 share the unified
 :class:`~apps.games.models.LiveGameRound` cycle; Teen Patti and Rummy keep their
 legacy table flow:
 
-* ``t = 0``  Deal Now opens the round.
-* ``t = 20`` Betting closes.
-* ``t = 25`` Manager declaration deadline (auto-settle after this).
-* ``t = 30`` Result stays on screen until here.
+* ``t = 0``      Deal Now opens the round (20 second betting window).
+* ``t = 20``     Betting closes; manager declaration window opens (15 seconds).
+* ``t = 35``     Manager declaration deadline / round ends (auto-settles to the
+                 side with least total stake if undeclared).
 
-The manager panel receives the authoritative 25 second countdown plus the live
-side/player stake totals so it can declare a winner before the deadline.
+The manager panel receives the authoritative countdown plus the live side and
+player stake totals so it can declare a winner during the declaration window.
 """
-import math
-from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 from django.db import transaction
 from django.utils import timezone
 
 from apps.games.dragon_tiger.constants import (
-    DEAL_NOW_COUNTDOWN_SECONDS,
-    GAME_TIMER_SECONDS,
-    MANAGER_DECLARE_WINDOW_SECONDS,
     DragonTigerRoundStatus,
     DragonTigerSelection,
 )
@@ -35,9 +30,7 @@ from apps.games.dragon_tiger.services import DragonTigerSyncService
 from apps.games.andhra_bhar.models import AndhraBharGameRound
 from apps.games.lucky_7.models import Lucky7Bet
 from apps.games.models import (
-    AdminRoundOverride,
     LiveGameRound,
-    BETTING_WINDOW_SECONDS,
     DECLARATION_WINDOW_SECONDS,
     ROUND_TOTAL_SECONDS,
 )
@@ -45,7 +38,7 @@ from apps.games.services.live_round_service import LiveRoundService
 from apps.games.models import Game
 from apps.games.teenpatti.models import TeenPattiRoom
 from apps.games.rummy.models import RummyRoom
-from core.exceptions import EntityNotFoundException, ValidationException
+from core.exceptions import ValidationException
 
 
 WINNER_ALIAS_MAP = {
@@ -87,35 +80,13 @@ DISPLAY_WINNER_LABELS = {
 }
 
 
-def _compute_window_timing(started_at, now) -> Dict[str, Any]:
-    """Legacy Dragon Tiger timing: 2s start delay, 15s manager window, 20s room timer."""
-    elapsed = (now - started_at).total_seconds()
-    user_rem = min(GAME_TIMER_SECONDS, max(0, math.ceil(GAME_TIMER_SECONDS - elapsed)))
-    visible_in_manager = elapsed >= DEAL_NOW_COUNTDOWN_SECONDS
-    declare_end_secs = DEAL_NOW_COUNTDOWN_SECONDS + MANAGER_DECLARE_WINDOW_SECONDS
-    if elapsed < DEAL_NOW_COUNTDOWN_SECONDS:
-        mgr_rem = MANAGER_DECLARE_WINDOW_SECONDS
-    else:
-        mgr_rem = min(
-            MANAGER_DECLARE_WINDOW_SECONDS,
-            max(0, math.ceil(declare_end_secs - elapsed)),
-        )
-    return {
-        'elapsed': elapsed,
-        'visible_in_manager': visible_in_manager,
-        'user_remaining_seconds': user_rem,
-        'manager_remaining_seconds': mgr_rem,
-        'in_declare_window': visible_in_manager and mgr_rem > 0,
-    }
-
-
 class CasinoManagerLiveEngineService:
     """Aggregates live game state & handles Manager result declaration."""
 
     @classmethod
     def get_live_engines(cls) -> List[Dict[str, Any]]:
         now = timezone.now()
-        # Lazily settle any shared round whose 25 second window has elapsed.
+        # Lazily settle any shared round whose 35 second declaration deadline has elapsed.
         LiveRoundService.settle_if_due(now=now)
         return [
             cls._build_dragon_tiger_engine(now),
@@ -329,129 +300,76 @@ class CasinoManagerLiveEngineService:
             min_bet = float(room.min_bet)
             max_bet = float(room.max_bet)
 
-        round_obj = None
-        if room:
-            # Prefer active DEALING round, else recent BETTING_OPEN with bets, else recent COMPLETED
-            round_obj = (
-                DragonTigerRound.objects
-                .filter(room=room, status=DragonTigerRoundStatus.DEALING)
-                .order_by('-deal_now_started_at', '-created_at')
-                .first()
-            )
-            if not round_obj:
-                open_round = (
-                    DragonTigerRound.objects
-                    .filter(room=room, status=DragonTigerRoundStatus.BETTING_OPEN)
-                    .order_by('-created_at')
-                    .first()
-                )
-                recent_done = (
-                    DragonTigerRound.objects
-                    .filter(
-                        room=room,
-                        status=DragonTigerRoundStatus.COMPLETED,
-                        completed_at__gte=now - timedelta(seconds=8),
-                    )
-                    .order_by('-completed_at')
-                    .first()
-                )
-                if open_round and DragonTigerBet.objects.filter(round=open_round).exists():
-                    round_obj = open_round
-                elif recent_done:
-                    round_obj = recent_done
-                else:
-                    round_obj = open_round
-
-        phase = 'RESULT'
-        seconds_left = 0
-        user_seconds_left = 0
-        can_declare = False
-        visible_in_manager = False
-        round_label = '#DT-READY'
-        round_db_id = None
-        last_winner = None
-        spot_bets = [
-            {'spot': 'Dragon', 'betsCount': 0, 'totalCoins': 0.0},
-            {'spot': 'Tiger', 'betsCount': 0, 'totalCoins': 0.0},
-            {'spot': 'Tie', 'betsCount': 0, 'totalCoins': 0.0},
-        ]
-        user_bets: List[Dict[str, Any]] = []
-
-        if room and round_obj:
-            snap = DragonTigerSyncService.build_round_snapshot(room, round_obj, now=now)
-            round_label = round_obj.round_number
-            round_db_id = str(round_obj.id)
-            visible_in_manager = bool(snap.get('visible_in_manager'))
-            user_seconds_left = int(snap.get('user_remaining_seconds', 0))
-
-            if round_obj.declared_result:
-                last_winner = DISPLAY_WINNER_LABELS.get(round_obj.declared_result, round_obj.declared_result)
-            elif round_obj.result and round_obj.result != 'PENDING':
-                last_winner = DISPLAY_WINNER_LABELS.get(round_obj.result, round_obj.result)
-
-            if round_obj.deal_now_started_at is not None and round_obj.status == DragonTigerRoundStatus.DEALING:
-                if not visible_in_manager:
-                    phase = 'RESULT'
-                    seconds_left = 0
-                    can_declare = False
-                elif snap['can_declare_result']:
-                    phase = 'LIVE'
-                    seconds_left = int(snap['manager_remaining_seconds'])
-                    can_declare = True
-                else:
-                    phase = 'RESULT'
-                    seconds_left = user_seconds_left
-                    can_declare = False
-            elif round_obj.status == DragonTigerRoundStatus.COMPLETED:
-                phase = 'RESULT'
-                seconds_left = 0
-                can_declare = False
-                visible_in_manager = True
-
-            if visible_in_manager or round_obj.status == DragonTigerRoundStatus.COMPLETED:
-                spot_bets = [
-                    {'spot': 'Dragon', 'betsCount': snap['dragon_bets'], 'totalCoins': snap['dragon_coins']},
-                    {'spot': 'Tiger', 'betsCount': snap['tiger_bets'], 'totalCoins': snap['tiger_coins']},
-                    {'spot': 'Tie', 'betsCount': snap['tie_bets'], 'totalCoins': snap['tie_coins']},
-                ]
-                user_bets = [
-                    {
-                        'userId': b['user_id'],
-                        'username': b['username'],
-                        'selection': DISPLAY_WINNER_LABELS.get(b['selection'], b['selection']),
-                        'amount': b['amount'],
-                        'createdAt': b['created_at'],
-                    }
-                    for b in snap.get('individual_bets', [])
-                ]
-
-        return {
-            'kind': 'live',
-            'id': 'dragon-tiger',
-            'title': 'Dragon Tiger',
-            'phase': phase,
-            'liveDurationSeconds': MANAGER_DECLARE_WINDOW_SECONDS,
-            'resultDurationSeconds': 5,
-            'initialSecondsLeft': seconds_left,
-            'secondsLeft': seconds_left,
-            'userSecondsLeft': user_seconds_left,
-            'userTotalSeconds': GAME_TIMER_SECONDS,
-            'visibleInManager': visible_in_manager,
-            'canDeclare': can_declare,
-            'roundId': round_label,
-            'backendRoundId': round_db_id,
+        lr = LiveRoundService.current_round('DRAGON_TIGER', now=now)
+        base = cls._shared_engine_defaults(
+            'dragon-tiger', 'Dragon Tiger', '#DT-READY', min_bet, max_bet
+        )
+        base.update({
+            'platformRakePercent': 0,
             'roomId': str(room.id) if room else None,
-            'minBet': min_bet,
-            'maxBet': max_bet,
             'multipliers': [
                 {'label': 'Dragon', 'ratio': '1:1'},
                 {'label': 'Tiger', 'ratio': '1:1'},
                 {'label': 'Tie', 'ratio': '1:8'},
             ],
-            'spotBets': spot_bets,
-            'userBets': user_bets,
-            'lastDeclaredWinner': last_winner,
+            'spotBets': [
+                {'spot': 'Dragon', 'betsCount': 0, 'totalCoins': 0.0},
+                {'spot': 'Tiger', 'betsCount': 0, 'totalCoins': 0.0},
+                {'spot': 'Tie', 'betsCount': 0, 'totalCoins': 0.0},
+            ],
+        })
+        if not lr:
+            return base
+
+        state = lr.get_timer_state(now=now)
+        base['roundId'] = lr.round_id
+        base['backendRoundId'] = lr.round_id
+        base['userSecondsLeft'] = state['betting_remaining_seconds']
+        base['spotBets'] = cls._dt_spot_bets(lr)
+
+        if lr.status == LiveGameRound.Status.COMPLETED:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+            base['lastDeclaredWinner'] = DISPLAY_WINNER_LABELS.get(lr.winning_side, lr.winning_side or None)
+        elif state['can_declare']:
+            base['phase'] = 'LIVE'
+            base['secondsLeft'] = state['declaration_remaining_seconds']
+            base['canDeclare'] = True
+        else:
+            base['phase'] = 'RESULT'
+            base['secondsLeft'] = 0
+            base['canDeclare'] = False
+
+        base['userBets'] = [
+            {
+                'userId': b.user_id,
+                'username': b.user.username,
+                'selection': DISPLAY_WINNER_LABELS.get((b.selection or '').upper(), b.selection),
+                'amount': float(b.amount or 0),
+                'createdAt': b.created_at.isoformat(),
+            }
+            for b in DragonTigerBet.objects.filter(round__live_round=lr).select_related('user').order_by('created_at')
+        ]
+        return base
+
+    @staticmethod
+    def _dt_spot_bets(lr) -> List[Dict[str, Any]]:
+        totals = {
+            'DRAGON': {'betsCount': 0, 'totalCoins': 0.0},
+            'TIGER': {'betsCount': 0, 'totalCoins': 0.0},
+            'TIE': {'betsCount': 0, 'totalCoins': 0.0},
         }
+        for b in DragonTigerBet.objects.filter(round__live_round=lr):
+            side = (b.selection or '').upper()
+            if side in totals:
+                totals[side]['betsCount'] += 1
+                totals[side]['totalCoins'] += float(b.amount or 0)
+        return [
+            {'spot': 'Dragon', 'betsCount': totals['DRAGON']['betsCount'], 'totalCoins': totals['DRAGON']['totalCoins']},
+            {'spot': 'Tiger', 'betsCount': totals['TIGER']['betsCount'], 'totalCoins': totals['TIGER']['totalCoins']},
+            {'spot': 'Tie', 'betsCount': totals['TIE']['betsCount'], 'totalCoins': totals['TIE']['totalCoins']},
+        ]
 
     @classmethod
     def _build_rummy_engine(cls) -> Dict[str, Any]:
@@ -488,32 +406,32 @@ class CasinoManagerLiveEngineService:
             canonical = WINNER_ALIAS_MAP[gt].get(side_raw) or side_raw.upper()
             if canonical not in (DragonTigerSelection.DRAGON, DragonTigerSelection.TIGER, DragonTigerSelection.TIE):
                 raise ValidationException(message=f"Invalid winning side '{winning_side}' for Dragon Tiger.")
-            rd = None
+            legacy_rd = None
             if round_id and str(round_id).isdigit():
-                rd = DragonTigerRound.objects.filter(id=int(round_id)).first()
-            elif round_id:
-                rd = DragonTigerRound.objects.filter(round_number=str(round_id)).first()
-            if not rd:
-                rd = (
-                    DragonTigerRound.objects
-                    .filter(status=DragonTigerRoundStatus.DEALING)
-                    .order_by('-deal_now_started_at', '-created_at')
-                    .first()
+                legacy_rd = DragonTigerRound.objects.filter(
+                    id=int(round_id), live_round__isnull=True
+                ).first()
+            if legacy_rd and legacy_rd.deal_now_started_at is not None:
+                snap = DragonTigerSyncService.declare_result(
+                    admin_user=manager_user,
+                    room_id=legacy_rd.room_id,
+                    round_id=legacy_rd.id,
+                    winning_side=canonical,
                 )
-            if not rd:
-                raise EntityNotFoundException(message="No active Dragon Tiger round found to declare.")
-            snap = DragonTigerSyncService.declare_result(
-                admin_user=manager_user,
-                room_id=rd.room_id,
-                round_id=rd.id,
-                winning_side=canonical,
-            )
+                return {
+                    'game_id': 'dragon-tiger',
+                    'round_id': legacy_rd.round_number,
+                    'declared_winner': DISPLAY_WINNER_LABELS.get(canonical, canonical),
+                    'canonical_result': canonical,
+                    'snapshot': snap,
+                }
+            lr = LiveRoundService.declare(gt, round_id, canonical, manager_user=manager_user)
             return {
                 'game_id': 'dragon-tiger',
-                'round_id': rd.round_number,
+                'round_id': lr.round_id,
                 'declared_winner': DISPLAY_WINNER_LABELS.get(canonical, canonical),
                 'canonical_result': canonical,
-                'snapshot': snap,
+                'outcome_source': lr.outcome_source,
             }
 
         if slug in ('andar-bahar', 'andhar-bahar', 'andhra_bhar', 'andhra-bhar'):

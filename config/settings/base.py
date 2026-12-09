@@ -188,7 +188,7 @@ if 'test' in sys.argv:
     ]
 elif (
     os.environ.get('RUN_MAIN') != 'true'
-    and os.getenv('GAMING_DB_STARTUP_PROBE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+    and os.getenv('GAMING_DB_STARTUP_PROBE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 ):
     _db_ok, _db_err = _check_mysql_connection(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
     if _db_ok:

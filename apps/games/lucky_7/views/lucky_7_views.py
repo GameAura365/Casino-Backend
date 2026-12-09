@@ -30,6 +30,27 @@ class PlaceLucky7BetView(APIView):
         )
 
 
+class UpdateLucky7BetView(APIView):
+    """POST /api/lucky7/<bet_id>/update-bet/ - Updates a pending bet during the 20s betting window."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, bet_id):
+        serializer = PlaceBetSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        data = Lucky7Service.update_bet(
+            user=request.user,
+            bet_id=bet_id,
+            bet_type=serializer.validated_data['bet_type'],
+            bet_amount=serializer.validated_data['bet_amount'],
+        )
+        return standard_response(
+            data=data,
+            message="Lucky 7 bet updated successfully.",
+            status_code=status.HTTP_200_OK,
+        )
+
+
 class Lucky7ResultView(APIView):
     """
     POST /api/lucky7/<bet_id>/result/ is the state-changing endpoint.
