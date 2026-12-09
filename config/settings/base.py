@@ -124,13 +124,27 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# Database Configuration: dedicated local MySQL instance only.
-# Credentials come from GAMING_DB_* in .env; doctor-platform DB_* values are ignored.
-DB_HOST = os.getenv('GAMING_DB_HOST', '127.0.0.1')
-DB_PORT = os.getenv('GAMING_DB_PORT', '3307')
-DB_NAME = os.getenv('GAMING_DB_NAME', 'gaming_db')
-DB_USER = os.getenv('GAMING_DB_USER', 'gaming_user')
-DB_PASSWORD = os.getenv('GAMING_DB_PASSWORD', '')
+# Database Configuration: Hostinger MySQL / MariaDB (or local MySQL).
+# Supports both GAMING_DB_* (existing .env) and standard DB_* environment variables.
+DB_HOST = os.getenv('GAMING_DB_HOST') or os.getenv('DB_HOST') or '127.0.0.1'
+DB_PORT = os.getenv('GAMING_DB_PORT') or os.getenv('DB_PORT') or '3306'
+DB_NAME = os.getenv('GAMING_DB_NAME') or os.getenv('DB_NAME') or 'gaming_db'
+DB_USER = os.getenv('GAMING_DB_USER') or os.getenv('DB_USER') or 'gaming_user'
+DB_PASSWORD = os.getenv('GAMING_DB_PASSWORD') or os.getenv('DB_PASSWORD') or ''
+
+# With core.db_pool active, CONN_MAX_AGE=0 returns connections to the shared pool
+# after each request so 5-10 pooled MySQL connections serve all threads safely.
+DB_CONN_MAX_AGE = int(os.getenv('DB_CONN_MAX_AGE', '0'))
+
+_db_options = {
+    'charset': 'utf8mb4',
+    'connect_timeout': int(os.getenv('DB_CONNECT_TIMEOUT', '10')),
+    'read_timeout': int(os.getenv('DB_READ_TIMEOUT', '30')),
+    'write_timeout': int(os.getenv('DB_WRITE_TIMEOUT', '30')),
+}
+_db_ssl_ca = os.getenv('DB_SSL_CA', '').strip()
+if _db_ssl_ca:
+    _db_options['ssl'] = {'ca': _db_ssl_ca}
 
 DATABASES = {
     'default': {
@@ -140,14 +154,14 @@ DATABASES = {
         'PASSWORD': DB_PASSWORD,
         'HOST': DB_HOST,
         'PORT': DB_PORT,
-        'CONN_MAX_AGE': 600,
+        'CONN_MAX_AGE': DB_CONN_MAX_AGE,
         'CONN_HEALTH_CHECKS': True,
-        'OPTIONS': {'charset': 'utf8mb4'},
+        'OPTIONS': _db_options,
         'TEST': {'CHARSET': 'utf8mb4', 'COLLATION': 'utf8mb4_unicode_ci'},
     }
 }
 
-def _check_mysql_connection(host, port, user, password, db_name, timeout=3.0):
+def _check_mysql_connection(host, port, user, password, db_name, timeout=5.0):
     """Probe MySQL connectivity for clear startup console diagnostics."""
     try:
         import pymysql
@@ -162,7 +176,10 @@ def _check_mysql_connection(host, port, user, password, db_name, timeout=3.0):
         conn.close()
         return True, None
     except Exception as exc:
-        return False, str(exc)
+        code = exc.args[0] if getattr(exc, 'args', None) else None
+        if code == 1226:
+            return False, "OperationalError(1226: max_connections_per_hour limit reached)"
+        return False, f"{type(exc).__name__}({code})" if code else type(exc).__name__
 
 
 if 'test' in sys.argv:
@@ -172,15 +189,9 @@ if 'test' in sys.argv:
 elif os.environ.get('RUN_MAIN') != 'true':
     _db_ok, _db_err = _check_mysql_connection(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
     if _db_ok:
-        print(f"[database] MySQL connection SUCCESS ({DB_HOST}:{DB_PORT} / {DB_NAME})", flush=True)
+        print(f"[database] MySQL connection SUCCESS ({DB_HOST}:{DB_PORT}/{DB_NAME})", flush=True)
     else:
-        print(f"[database] MySQL connection FAILED ({DB_HOST}:{DB_PORT} / {DB_NAME}): {_db_err}", flush=True)
-        if DB_HOST in ('127.0.0.1', 'localhost'):
-            print(
-                "[database] Hint: Start local MySQL with: "
-                "C:\\mydoctor\\mysql\\bin\\mysqld.exe --defaults-file=C:\\gaming\\mysql-gaming.ini",
-                flush=True,
-            )
+        print(f"[database] MySQL connection FAILED ({DB_HOST}:{DB_PORT}/{DB_NAME}): {_db_err}", flush=True)
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
@@ -324,6 +335,11 @@ LOGGING = {
         'core.request': {
             'handlers': ['game_pattern_console'],
             'level': os.getenv('API_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
+        'core.database': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('DB_LOG_LEVEL', 'INFO'),
             'propagate': False,
         },
         'apps.games': {

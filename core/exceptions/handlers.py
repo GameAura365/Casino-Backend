@@ -5,6 +5,7 @@ Standardizes all exceptions into uniform {success: false, message: ..., errors: 
 import logging
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import InterfaceError, OperationalError, close_old_connections
 from django.http import Http404
 from rest_framework import status
 from rest_framework.views import exception_handler
@@ -13,6 +14,7 @@ from rest_framework.exceptions import APIException
 from .base import DomainException
 
 logger = logging.getLogger(__name__)
+db_logger = logging.getLogger('core.database')
 
 
 def custom_exception_handler(exc, context):
@@ -56,6 +58,17 @@ def custom_exception_handler(exc, context):
             success=False,
             message=str(exc) or "Permission denied.",
             status_code=status.HTTP_403_FORBIDDEN
+        )
+
+    # 2b. Handle transient database connectivity / timeout errors
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        close_old_connections()
+        db_logger.error("Database connectivity error (%s): %s", type(exc).__name__, exc)
+        return standard_response(
+            success=False,
+            message="Database temporarily unavailable. Please try again shortly.",
+            errors={"detail": "Database connection error."},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
         )
 
     # 3. Call standard DRF exception handler

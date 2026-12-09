@@ -130,8 +130,18 @@ from apps.games.views.admin_casino_views import (
 
 def api_root_view(request):
     """Platform health check and discovery endpoint."""
+    from django.db import InterfaceError, OperationalError, close_old_connections, connection
+
+    db_status = "connected"
+    try:
+        connection.ensure_connection()
+    except (OperationalError, InterfaceError):
+        close_old_connections()
+        db_status = "unavailable"
+
     return JsonResponse({
         "status": "online",
+        "database": db_status,
         "platform": "Multiplayer Coin Gaming Backend",
         "architecture": "Modular Monolith (Clean Architecture)",
         "version": "2.0.0",
