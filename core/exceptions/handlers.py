@@ -5,6 +5,7 @@ Standardizes all exceptions into uniform {success: false, message: ..., errors: 
 import logging
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import OperationalError as DjangoOperationalError
 from django.http import Http404
 from rest_framework import status
 from rest_framework.views import exception_handler
@@ -79,7 +80,17 @@ def custom_exception_handler(exc, context):
             status_code=response.status_code
         )
 
-    # 4. Unhandled server error (500)
+    # 4. Transient database exhaustion / connectivity (e.g. MySQL 1226) -> 503
+    if isinstance(exc, DjangoOperationalError):
+        logger.error("Database operational error: %s", exc)
+        return standard_response(
+            success=False,
+            message="Database temporarily unavailable due to connection limit. Please retry shortly.",
+            errors={"detail": "Database temporarily unavailable."},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    # 5. Unhandled server error (500)
     # Never echo exception text back to the client: it can leak SQL, file
     # paths, and configuration. Full detail is logged server-side only.
     logger.exception("Unhandled server exception: %s", exc)

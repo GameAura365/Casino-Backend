@@ -29,6 +29,13 @@ import pymysql
 from django.conf import settings
 from waitress import serve
 
+_default_settings = (
+    'config.settings.production'
+    if os.getenv('GAMING_ENV', '').strip().lower() in ('production', 'prod')
+    else 'config.settings.development'
+)
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', os.getenv('GAMING_SETTINGS_MODULE', _default_settings))
+
 from config.wsgi import application
 
 

@@ -140,7 +140,7 @@ DATABASES = {
         'PASSWORD': DB_PASSWORD,
         'HOST': DB_HOST,
         'PORT': DB_PORT,
-        'CONN_MAX_AGE': 600,
+        'CONN_MAX_AGE': 240,
         'CONN_HEALTH_CHECKS': True,
         'OPTIONS': {'charset': 'utf8mb4'},
         'TEST': {'CHARSET': 'utf8mb4', 'COLLATION': 'utf8mb4_unicode_ci'},
@@ -169,7 +169,10 @@ if 'test' in sys.argv:
     PASSWORD_HASHERS = [
         'django.contrib.auth.hashers.MD5PasswordHasher',
     ]
-elif os.environ.get('RUN_MAIN') != 'true':
+elif (
+    os.environ.get('RUN_MAIN') != 'true'
+    and os.getenv('GAMING_DB_STARTUP_PROBE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+):
     _db_ok, _db_err = _check_mysql_connection(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
     if _db_ok:
         print(f"[database] MySQL connection SUCCESS ({DB_HOST}:{DB_PORT} / {DB_NAME})", flush=True)
