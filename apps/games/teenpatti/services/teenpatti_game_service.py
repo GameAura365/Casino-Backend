@@ -430,6 +430,13 @@ class TeenPattiGameService:
         if len(active_players) < min_required:
             raise ValidationException(message="At least 2 players are required to deal Teen Patti.")
 
+        # Reset blind_rounds for all players at start of new round
+        for p in active_players:
+            p.blind_rounds = 0
+            p.is_seen = False
+            p.status = TeenPattiPlayerStatus.ACTIVE
+            p.save(update_fields=['blind_rounds', 'is_seen', 'status', 'updated_at'])
+
         deck = generate_shuffled_deck()
         for p in active_players:
             cards = [deck.pop(), deck.pop(), deck.pop()]
@@ -499,7 +506,8 @@ class TeenPattiGameService:
         cards = decrypt_cards(hand.encrypted_cards)
         if not player.is_seen:
             player.is_seen = True
-            player.save(update_fields=['is_seen', 'updated_at'])
+            player.blind_rounds = 0
+            player.save(update_fields=['is_seen', 'blind_rounds', 'updated_at'])
 
         TeenPattiRepository.log_audit(
             action='SEE_CARDS',
@@ -536,6 +544,24 @@ class TeenPattiGameService:
         # Blind = 1x current_bet, Seen = 2x current_bet
         call_amount = (round_obj.current_bet * Decimal('2')) if player.is_seen else round_obj.current_bet
 
+        # Track blind rounds for non-seen players
+        if not player.is_seen:
+            player.blind_rounds += 1
+            player.save(update_fields=['blind_rounds', 'updated_at'])
+            # Force see cards after 3 blind rounds
+            if player.blind_rounds >= 3:
+                player.is_seen = True
+                player.blind_rounds = 0
+                player.save(update_fields=['is_seen', 'blind_rounds', 'updated_at'])
+                hand = TeenPattiPlayerHand.objects.filter(player=player).first()
+                cards = decrypt_cards(hand.encrypted_cards) if hand else []
+                hand_label = hand.hand_label if hand else ''
+                forced_see = True
+            else:
+                forced_see = False
+        else:
+            forced_see = False
+
         wallet = TeenPattiWalletService.lock_bet_funds(
             user=user,
             amount=call_amount,
@@ -564,6 +590,9 @@ class TeenPattiGameService:
             'next_turn_seat': next_seat,
             'wallet_balance': float(wallet.available_coins),
             'locked_balance': float(wallet.locked_coins),
+            'forced_see': forced_see,
+            'cards': cards if forced_see else None,
+            'hand_label': hand_label if forced_see else None,
         }
 
     @classmethod
@@ -598,6 +627,24 @@ class TeenPattiGameService:
         if raise_amount > round_obj.room.max_bet:
             raise ValidationException(message=f"Raise cannot exceed table max bet ({round_obj.room.max_bet}).")
 
+        # Track blind rounds for non-seen players
+        if not player.is_seen:
+            player.blind_rounds += 1
+            player.save(update_fields=['blind_rounds', 'updated_at'])
+            # Force see cards after 3 blind rounds
+            if player.blind_rounds >= 3:
+                player.is_seen = True
+                player.blind_rounds = 0
+                player.save(update_fields=['is_seen', 'blind_rounds', 'updated_at'])
+                hand = TeenPattiPlayerHand.objects.filter(player=player).first()
+                cards = decrypt_cards(hand.encrypted_cards) if hand else []
+                hand_label = hand.hand_label if hand else ''
+                forced_see = True
+            else:
+                forced_see = False
+        else:
+            forced_see = False
+
         wallet = TeenPattiWalletService.lock_bet_funds(
             user=user,
             amount=raise_amount,
@@ -631,6 +678,9 @@ class TeenPattiGameService:
             'next_turn_seat': next_seat,
             'wallet_balance': float(wallet.available_coins),
             'locked_balance': float(wallet.locked_coins),
+            'forced_see': forced_see,
+            'cards': cards if forced_see else None,
+            'hand_label': hand_label if forced_see else None,
         }
 
     @classmethod
@@ -645,6 +695,12 @@ class TeenPattiGameService:
             raise ValidationException(message="Active player not found in this round.")
 
         was_my_turn = (round_obj.current_turn_seat == player.seat_number)
+        
+        # Track blind rounds for non-seen players who pack
+        if not player.is_seen:
+            player.blind_rounds += 1
+            player.save(update_fields=['blind_rounds', 'updated_at'])
+        
         player.status = TeenPattiPlayerStatus.PACKED
         player.save(update_fields=['status', 'updated_at'])
 

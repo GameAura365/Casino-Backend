@@ -1,6 +1,7 @@
 from .room_views import RummyRoomListView, RummyJoinRoomView, RummyLeaveRoomView
 from .game_views import (
     RummyStartGameView,
+    RummyStartNextGameView,
     RummyDrawCardView,
     RummyDiscardCardView,
     RummyDeclareGameView,
@@ -21,6 +22,7 @@ __all__ = [
     'RummyJoinRoomView',
     'RummyLeaveRoomView',
     'RummyStartGameView',
+    'RummyStartNextGameView',
     'RummyDrawCardView',
     'RummyDiscardCardView',
     'RummyDeclareGameView',

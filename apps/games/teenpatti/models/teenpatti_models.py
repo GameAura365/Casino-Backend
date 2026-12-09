@@ -84,6 +84,7 @@ class TeenPattiPlayer(BaseModel):
         db_index=True,
     )
     is_seen = models.BooleanField(default=False)
+    blind_rounds = models.PositiveSmallIntegerField(default=0)
     total_bet = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     locked_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
     joined_at = models.DateTimeField(auto_now_add=True)

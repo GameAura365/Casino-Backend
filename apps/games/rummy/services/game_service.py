@@ -447,6 +447,31 @@ class RummyGameService:
             if game.status == RummyGameSession.Status.ACTIVE
             else 0
         )
+        
+        # Get scoreboard info
+        from apps.games.rummy.models import RummyScoreboard, RummyPlayerScore
+        scoreboard = RummyScoreboard.objects.filter(room=game.room).first()
+        scoreboard_data = None
+        if scoreboard:
+            player_scores = RummyPlayerScore.objects.filter(scoreboard=scoreboard).select_related('user')
+            scoreboard_data = {
+                'game_count': scoreboard.game_count,
+                'max_games': scoreboard.max_games,
+                'round_limit': scoreboard.round_limit,
+                'is_complete': scoreboard.is_complete(),
+                'should_reset_next': scoreboard.should_reset_round(),
+                'player_scores': [
+                    {
+                        'user_id': ps.user_id,
+                        'username': ps.user.username,
+                        'total_score': ps.total_score,
+                        'games_played': ps.games_played,
+                        'games_won': ps.games_won,
+                        'is_bot': ps.is_bot,
+                    }
+                    for ps in player_scores
+                ],
+            }
 
         return {
             'game_id': str(game.id),
@@ -474,6 +499,7 @@ class RummyGameService:
                 }
                 for p in players
             ],
+            'scoreboard': scoreboard_data,
         }
 
     @staticmethod
@@ -491,4 +517,55 @@ class RummyGameService:
         if game.status != RummyGameSession.Status.COMPLETED:
             raise InvalidGameStateError("Game is not completed yet.")
         return game.result_payload
+
+    @classmethod
+    @transaction.atomic
+    def start_next_game(cls, user, room_id) -> dict:
+        """Start the next game in a room session if max_games not reached and not all bots lost."""
+        from apps.games.rummy.models import RummyRoom, RummyScoreboard
+        
+        room = RummyRoom.objects.select_for_update().get(id=room_id)
+        if room.status == RummyRoom.Status.CLOSED:
+            raise InvalidGameStateError("This Rummy room is currently closed.")
+        
+        scoreboard, _ = RummyScoreboard.objects.select_for_update().get_or_create(
+            room=room,
+            defaults={'max_games': 10, 'round_limit': 5}
+        )
+        
+        if scoreboard.is_complete():
+            raise InvalidGameStateError(f"Maximum games ({scoreboard.max_games}) reached for this session.")
+        
+        # Check if all bots lost in previous game
+        last_game = RummyGameRepository.get_latest_session_for_room(room_id)
+        if last_game and last_game.status == RummyGameSession.Status.COMPLETED:
+            result = last_game.result_payload
+            if result and result.get('all_bots_lost'):
+                raise InvalidGameStateError("All bots lost in previous game. Cannot continue with single human player.")
+        
+        # Create new waiting session
+        session = RummyGameSession.objects.create(room=room, status=RummyGameSession.Status.WAITING)
+        
+        # Get previous game players to rejoin
+        if last_game:
+            prev_players = RummyGameRepository.get_players(last_game)
+            for pg in prev_players:
+                if pg.status != RummyPlayerGame.Status.WAITING:  # Only rejoin active players
+                    RummyPlayerGame.objects.create(
+                        user=pg.user,
+                        game=session,
+                        seat_index=pg.seat_index,
+                        bet_amount=pg.bet_amount,
+                        status=RummyPlayerGame.Status.WAITING,
+                    )
+                    session.pot_amount += pg.bet_amount
+            session.save(update_fields=['pot_amount', 'updated_at'])
+        
+        return {
+            'game_id': str(session.id),
+            'room_id': str(room.id),
+            'status': session.status,
+            'game_number': scoreboard.game_count + 1,
+            'pot_amount': str(session.pot_amount),
+        }
 

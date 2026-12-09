@@ -5,6 +5,7 @@ Rummy Gameplay Views:
 - POST /api/game/discard-card
 - POST /api/game/declare
 - POST /api/game/drop
+- POST /api/game/next
 - GET  /api/game/status
 - GET  /api/game/result
 """
@@ -17,6 +18,7 @@ from apps.games.rummy.serializers import (
     DrawCardSerializer,
     DropGameSerializer,
     StartGameSerializer,
+    StartNextGameSerializer,
 )
 from apps.games.rummy.services import RummyGameService
 from .base import RummyBaseAPIView
@@ -32,6 +34,19 @@ class RummyStartGameView(RummyBaseAPIView):
             user=request.user,
             game_id=serializer.validated_data.get('game_id'),
             room_id=serializer.validated_data.get('room_id'),
+        )
+        return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
+
+
+class RummyStartNextGameView(RummyBaseAPIView):
+    """POST /api/game/next - Start next game in session"""
+
+    def post(self, request):
+        serializer = StartNextGameSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = RummyGameService.start_next_game(
+            user=request.user,
+            room_id=serializer.validated_data['room_id'],
         )
         return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
 

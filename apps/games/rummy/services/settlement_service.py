@@ -7,7 +7,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from apps.games.rummy.constants import WS_EVENT_GAME_COMPLETED, WS_EVENT_WALLET_UPDATED
-from apps.games.rummy.models import RummyGameSession, RummyPlayerGame, RummyRoom
+from apps.games.rummy.models import RummyGameSession, RummyPlayerGame, RummyRoom, RummyScoreboard, RummyPlayerScore
 from apps.games.rummy.repositories import RummyWalletRepository
 from apps.games.rummy.services.timer_service import RummyTimerService
 from apps.games.rummy.services.ws_broadcast_service import RummyWebSocketService
@@ -65,18 +65,47 @@ class RummySettlementService:
         players = list(
             RummyPlayerGame.objects.select_for_update().select_related('user').filter(game=game)
         )
+        
+        # Get or create scoreboard for this room
+        scoreboard, _ = RummyScoreboard.objects.select_for_update().get_or_create(
+            room=game.room,
+            defaults={'max_games': 10, 'round_limit': 5}
+        )
+        
+        # Check if we need to reset scores (after 5 rounds, 6th starts fresh)
+        if scoreboard.should_reset_round():
+            RummyPlayerScore.objects.filter(scoreboard=scoreboard).update(total_score=0, games_played=0, games_won=0, games_lost=0)
+        
+        # Increment game count
+        scoreboard.game_count += 1
+        scoreboard.save(update_fields=['game_count', 'updated_at'])
+        
         winner_score = 0
         player_results = []
         for pg in players:
+            # Get or create player score record
+            player_score, _ = RummyPlayerScore.objects.select_for_update().get_or_create(
+                scoreboard=scoreboard,
+                user=pg.user,
+                defaults={'is_bot': getattr(pg.user, 'is_bot', False)}
+            )
+            
             if winner_user and pg.user_id == winner_user.id:
                 pg.status = RummyPlayerGame.Status.WON
                 pg.is_winner = True
                 pg.score = 0
                 winner_score = 0
+                player_score.games_won += 1
             else:
                 if pg.status == RummyPlayerGame.Status.PLAYING:
                     pg.status = RummyPlayerGame.Status.LOST
                 pg.is_winner = False
+                player_score.games_lost += 1
+                player_score.total_score += pg.score
+            
+            player_score.games_played += 1
+            player_score.save(update_fields=['total_score', 'games_played', 'games_won', 'games_lost', 'updated_at'])
+            
             pg.save(update_fields=['status', 'is_winner', 'score'])
             player_results.append({
                 'user_id': pg.user_id,
@@ -84,7 +113,18 @@ class RummySettlementService:
                 'score': pg.score,
                 'status': pg.status,
                 'is_winner': pg.is_winner,
+                'total_score': player_score.total_score,
+                'games_played': player_score.games_played,
+                'games_won': player_score.games_won,
             })
+
+        # Check if all non-winner players are bots (all bots lost)
+        human_players = [p for p in players if not getattr(p.user, 'is_bot', False) and p.user_id != winner_user.id]
+        bot_players = [p for p in players if getattr(p.user, 'is_bot', False) and p.user_id != winner_user.id]
+        all_bots_lost = len(bot_players) > 0 and len(human_players) == 0 and winner_user and not getattr(winner_user, 'is_bot', False)
+        
+        # Check if session should continue (max games not reached and not all bots lost)
+        session_should_continue = not scoreboard.is_complete() and not all_bots_lost
 
         result_payload = {
             'winner_id': winner_user.id if winner_user else None,
@@ -94,8 +134,18 @@ class RummySettlementService:
             'commission_amount': str(commission),
             'score': winner_score,
             'game_id': str(game.id),
+            'game_number': scoreboard.game_count,
             'declared_at': (game.declared_at or now).isoformat(),
             'players': player_results,
+            'scoreboard': {
+                'game_count': scoreboard.game_count,
+                'max_games': scoreboard.max_games,
+                'round_limit': scoreboard.round_limit,
+                'is_complete': scoreboard.is_complete(),
+                'should_reset_next': scoreboard.should_reset_round(),
+            },
+            'all_bots_lost': all_bots_lost,
+            'session_should_continue': session_should_continue,
         }
 
         game.winner = winner_user

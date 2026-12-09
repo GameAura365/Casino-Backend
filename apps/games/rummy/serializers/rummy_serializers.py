@@ -58,6 +58,10 @@ class DropGameSerializer(serializers.Serializer):
     game_id = serializers.UUIDField(required=True)
 
 
+class StartNextGameSerializer(serializers.Serializer):
+    room_id = serializers.UUIDField(required=True)
+
+
 class RummyWalletTransactionSerializer(serializers.ModelSerializer):
     type = serializers.CharField(source='transaction_type')
 
