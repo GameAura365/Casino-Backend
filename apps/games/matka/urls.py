@@ -20,11 +20,25 @@ from apps.games.matka.views import (
     MatkaAdminSettlementVoidView,
     MatkaAdminHolidayListCreateView,
     MatkaAdminHolidayDeleteView,
+    MatkaDeluxePublicStateView,
+    MatkaDeluxeUserBetsView,
+    MatkaDeluxePlaceBetView,
+    MatkaDeluxeManageView,
+    MatkaDeluxeDeclareView,
+    MatkaDeluxeHistoryView,
 )
 
 app_name = 'matka'
 
 urlpatterns = [
+    # Deluxe Matka Unified Endpoints (User, Admin & Casino Manager)
+    path('deluxe/', MatkaDeluxePublicStateView.as_view(), name='matka-deluxe-state'),
+    path('deluxe/bets/', MatkaDeluxeUserBetsView.as_view(), name='matka-deluxe-user-bets'),
+    path('deluxe/place-bet/', MatkaDeluxePlaceBetView.as_view(), name='matka-deluxe-place-bet'),
+    path('deluxe/manage/', MatkaDeluxeManageView.as_view(), name='matka-deluxe-manage'),
+    path('deluxe/declare/', MatkaDeluxeDeclareView.as_view(), name='matka-deluxe-declare'),
+    path('deluxe/history/', MatkaDeluxeHistoryView.as_view(), name='matka-deluxe-history'),
+
     # User Portal Endpoints
     path('markets/', MatkaUserMarketListView.as_view(), name='matka-user-markets'),
     path('featured/', MatkaFeaturedMarketView.as_view(), name='matka-featured-market'),

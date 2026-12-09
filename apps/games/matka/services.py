@@ -298,7 +298,7 @@ DEFAULT_MARKETS = [
     },
 ]
 
-SEEDED_DEFAULT_MARKET_IDS = FEATURED_MARKET_IDS | {m['market_id'] for m in DEFAULT_MARKETS}
+SEEDED_DEFAULT_MARKET_IDS = FEATURED_MARKET_IDS | {m['market_id'] for m in DEFAULT_MARKETS} | {'deluxe-matka'}
 
 RATE_ALIAS_MAP = {
     'single': 'single_digit',
@@ -961,7 +961,9 @@ class MatkaService:
         # voided first, otherwise a corrected declaration would double-settle
         # (old winners keep coins, a second settlement row claims new totals).
         if existing_res and MatkaSettlement.objects.filter(
-            result=existing_res, status=MatkaSettlement.Status.COMPLETED
+            result=existing_res,
+            status=MatkaSettlement.Status.COMPLETED,
+            total_bets_evaluated__gt=0,
         ).exists() and (
             existing_res.stage == MatkaResult.Stage.FULL or existing_res.stage == st
         ):
@@ -971,6 +973,12 @@ class MatkaService:
                     "settlement before declaring a corrected result."
                 )
             )
+        if existing_res and existing_res.stage == st:
+            MatkaSettlement.objects.filter(
+                result=existing_res,
+                status=MatkaSettlement.Status.COMPLETED,
+                total_bets_evaluated=0,
+            ).update(status=MatkaSettlement.Status.ROLLED_BACK)
 
         # Persist Market & MatkaResult
         market.current_result = formatted

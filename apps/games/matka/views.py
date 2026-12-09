@@ -379,3 +379,119 @@ class MatkaAdminHolidayDeleteView(APIView):
         MatkaHoliday.objects.filter(holiday_id=holiday_id).delete()
         return standard_response(message='Matka holiday deleted.')
 
+
+class MatkaDeluxePublicStateView(APIView):
+    """GET /api/matka/deluxe/ - Live Deluxe Matka market config, rates, holiday, and results."""
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        state = DeluxeMatkaService.get_state()
+        return standard_response(data=state, message='Deluxe Matka state retrieved successfully.')
+
+
+class MatkaDeluxeUserBetsView(APIView):
+    """GET /api/matka/deluxe/bets/ - Authenticated user's Deluxe Matka bets."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        bets = DeluxeMatkaService.get_user_bets(request.user)
+        return standard_response(data={'bets': bets}, message='Deluxe Matka user bets retrieved successfully.')
+
+
+class MatkaDeluxePlaceBetView(APIView):
+    """POST /api/matka/deluxe/place-bet/ - Place single or batch Deluxe Matka bet slip."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        raw_bets = request.data.get('bets')
+        if not raw_bets and (request.data.get('gameType') or request.data.get('game_type')):
+            raw_bets = [request.data]
+        idem_key = request.data.get('idempotencyKey') or request.data.get('idempotency_key')
+        res = DeluxeMatkaService.place_bets(
+            user=request.user,
+            items=raw_bets or [],
+            idempotency_key=idem_key,
+        )
+        return standard_response(
+            data=res,
+            message=f"Placed {len(res['placedBets'])} Deluxe Matka bet(s).",
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class MatkaDeluxeManageView(APIView):
+    """GET / PATCH / POST /api/matka/deluxe/manage/ - Admin & Manager Deluxe Matka settings, rates, and holiday."""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        state = DeluxeMatkaService.get_state()
+        return standard_response(data=state, message='Deluxe Matka management state retrieved.')
+
+    def patch(self, request):
+        return self._save(request)
+
+    def post(self, request):
+        return self._save(request)
+
+    def _save(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        state = DeluxeMatkaService.update_settings(request.data)
+        return standard_response(data=state, message='Deluxe Matka settings & multipliers saved.')
+
+
+class MatkaDeluxeDeclareView(APIView):
+    """POST /api/matka/deluxe/declare/ - Admin & Manager two-step Open/Close Panna declaration."""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def post(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        stage = request.data.get('stage') or ''
+        panna = request.data.get('panna') or ''
+        result_date = request.data.get('date')
+        state = DeluxeMatkaService.declare_result(
+            admin_user=request.user,
+            stage=stage,
+            panna=panna,
+            result_date=result_date,
+        )
+        return standard_response(data=state, message=f"Result declared: {state.get('derivedResult', state['formattedResult'])}")
+
+
+class MatkaDeluxeHistoryView(APIView):
+    """GET /api/matka/deluxe/history/ - Admin & Manager Deluxe Matka bet history."""
+    permission_classes = [IsAdminOrManagerRole]
+
+    def get(self, request):
+        from apps.games.matka.deluxe_service import DeluxeMatkaService
+
+        try:
+            page = int(request.query_params.get('page', 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.query_params.get('page_size', 100))
+        except (TypeError, ValueError):
+            page_size = 100
+        status_filter = request.query_params.get('status', '')
+        session_filter = request.query_params.get('session', '')
+        search = request.query_params.get('search', '')
+
+        data = DeluxeMatkaService.get_admin_history(
+            page=page,
+            page_size=page_size,
+            status_filter=status_filter,
+            session_filter=session_filter,
+            search=search,
+        )
+        return standard_response(data=data, message='Deluxe Matka bet history retrieved.')
+
