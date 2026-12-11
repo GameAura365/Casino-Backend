@@ -3,22 +3,38 @@ Rummy Wallet Views:
 - GET /api/wallet/balance
 - GET /api/wallet/history
 - POST /api/rummy/table/buy-in/
+- GET  /api/rummy/table/status/
 - POST /api/rummy/table/settle-win/
+- POST /api/rummy/table/action/
 
 All wallet-mutating Rummy endpoints require an authenticated caller. The wallet
 owner is ALWAYS derived from the JWT (`request.user`); callers may never supply
 a username/mobile number to act on someone else's wallet.
+
+The table endpoints are backed by a real RummyGameSession so that a single
+human can never play (or cash out) a table on their own, and a declaration is
+only accepted when it is a valid 13-card Rummy hand.
 """
 from decimal import Decimal
 from rest_framework import status
 from rest_framework.response import Response
-from apps.games.rummy.repositories import RummyWalletRepository
+from apps.games.rummy.models import RummyGameSession, RummyPlayerGame, RummyRoom
+from apps.games.rummy.repositories import (
+    RummyGameRepository,
+    RummyWalletRepository,
+)
 from apps.games.rummy.serializers import RummyWalletTransactionSerializer
-from apps.wallets.models import WalletTransaction
-from apps.wallets.services import WalletService
+from apps.games.rummy.services import (
+    RummyRoomService,
+    RummySettlementService,
+    RummyValidatorService,
+)
 from apps.games.services.game_config_guard import GameConfigGuard
-from apps.agents.commission_service import AgentCommissionService
+from apps.wallets.services import WalletService
 from .base import RummyBaseAPIView
+
+
+TABLE_ROOM_NAME = 'Rummy Public Table'
 
 
 def _authenticated_user_or_none(request):
@@ -27,6 +43,136 @@ def _authenticated_user_or_none(request):
     if user is not None and user.is_authenticated:
         return user
     return None
+
+
+def _resolve_table_room() -> RummyRoom:
+    """Return the shared real-money Rummy table, creating it on first use.
+
+    Every table buy-in joins this single room so two different humans land in
+    the same waiting session. Bots are never seated here, which is what makes
+    the "at least two real players" rule meaningful.
+    """
+    room, _ = RummyRoom.objects.get_or_create(
+        room_name=TABLE_ROOM_NAME,
+        defaults={
+            'min_bet': Decimal('1.00'),
+            'max_bet': Decimal('1000000.00'),
+            'min_players': 2,
+            'max_players': 6,
+            'commission_rate': Decimal('0.1000'),
+            'turn_seconds': 30,
+        },
+    )
+    return room
+
+
+def _human_players(game: RummyGameSession):
+    return [
+        p for p in RummyGameRepository.get_players(game)
+        if not getattr(p.user, 'is_bot', False)
+    ]
+
+
+def _table_payload(game: RummyGameSession, players) -> dict:
+    humans = [p for p in players if not getattr(p.user, 'is_bot', False)]
+    return {
+        'game_id': str(game.id),
+        'room_id': str(game.room_id),
+        'status': game.status,
+        'pot_amount': str(game.pot_amount),
+        'players_count': len(players),
+        'human_count': len(humans),
+        'min_players': game.room.min_players,
+        'ready': len(humans) >= game.room.min_players,
+        'players': [
+            {
+                'user_id': p.user_id,
+                'username': p.user.username,
+                'seat_index': p.seat_index,
+                'status': p.status,
+            }
+            for p in players
+        ],
+    }
+
+
+def _active_table_player(user, game_id=None):
+    """Locate the caller's current table game and seat.
+
+    ``game_id`` is honoured when supplied. Otherwise the caller's latest
+    waiting/active seat in the shared table room is used, so older clients
+    that only send ``round_id`` keep working.
+    """
+    if game_id:
+        game = RummyGameRepository.get_session(game_id)
+        return game, RummyGameRepository.get_player(game, user)
+
+    seat = (
+        RummyPlayerGame.objects
+        .select_related('game', 'game__room')
+        .filter(
+            user=user,
+            game__room=_resolve_table_room(),
+            game__status__in=[
+                RummyGameSession.Status.WAITING,
+                RummyGameSession.Status.ACTIVE,
+            ],
+        )
+        .order_by('-joined_at')
+        .first()
+    )
+    if seat is None:
+        return None, None
+    return seat.game, seat
+
+
+def _validate_declaration_payload(request, game):
+    """Normalise and server-validate a declaration from the request.
+
+    Accepts either explicit ``groups`` or a flat ``hand`` of 13 cards. Returns
+    ``(validation, error_message)``.
+    """
+    groups = request.data.get('groups')
+    hand = request.data.get('hand')
+
+    if groups:
+        if not isinstance(groups, list) or not all(isinstance(g, list) for g in groups):
+            return None, 'groups must be a list of card groups.'
+        normalised_groups = [
+            [str(c).strip().upper() for c in group] for group in groups
+        ]
+        flat_hand = [card for group in normalised_groups for card in group]
+    elif hand:
+        if not isinstance(hand, list):
+            return None, 'hand must be a list of 13 cards.'
+        normalised_groups = None
+        flat_hand = [str(c).strip().upper() for c in hand]
+    else:
+        return None, 'A declaration must include the 13-card hand.'
+
+    wild_joker = str(
+        request.data.get('wild_joker') or game.wild_joker or ''
+    ).strip().upper()
+    if not wild_joker:
+        return None, 'wild_joker is required to validate a declaration.'
+
+    try:
+        validation = RummyValidatorService.validate_declaration(
+            flat_hand,
+            wild_joker,
+            groups=normalised_groups,
+        )
+    except ValueError as exc:
+        return None, f'Invalid card in declaration: {exc}'
+    return validation, None
+
+
+def _settle_declaration(game: RummyGameSession, user, validation) -> dict:
+    player = RummyGameRepository.get_player(game, user)
+    if player is not None:
+        player.status = RummyPlayerGame.Status.DECLARED
+        player.save(update_fields=['status'])
+    return RummySettlementService.settle_game(game.id, user)
 
 
 class RummyWalletBalanceView(RummyBaseAPIView):
@@ -50,7 +196,12 @@ class RummyWalletHistoryView(RummyBaseAPIView):
 
 
 class RummyTableBuyInView(RummyBaseAPIView):
-    """POST /api/rummy/table/buy-in/: Atomically deduct table buy-in from the caller's wallet."""
+    """POST /api/rummy/table/buy-in/: Join the real table and reserve the stake.
+
+    The player is seated in a real RummyGameSession. The table is only
+    considered ``ready`` once at least two real humans have bought in; until
+    then no gameplay action is accepted.
+    """
 
     def post(self, request):
         req_user = _authenticated_user_or_none(request)
@@ -72,8 +223,36 @@ class RummyTableBuyInView(RummyBaseAPIView):
         except Exception as exc:
             return Response({'success': False, 'message': getattr(exc, 'message', str(exc))}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Explicit balance pre-check for a clear, user-facing message. The
-        # atomic debit below still enforces this under a row lock.
+        room = _resolve_table_room()
+        if amount < room.min_bet or amount > room.max_bet:
+            return Response({
+                'success': False,
+                'message': f"Bet amount must be between {room.min_bet} and {room.max_bet} coins.",
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # Idempotent resume: a retried buy-in must not debit the same user twice.
+        existing = (
+            RummyPlayerGame.objects
+            .select_related('game', 'game__room')
+            .filter(user=req_user, game__room=room, game__status=RummyGameSession.Status.WAITING)
+            .order_by('-joined_at')
+            .first()
+        )
+        if existing:
+            game = existing.game
+            players = RummyGameRepository.get_players(game)
+            wallet = WalletService.get_or_create_wallet(req_user)
+            return Response({
+                'success': True,
+                'data': {
+                    'round_id': round_id or f"RUMMY-BUYIN-{req_user.id}",
+                    'bet_amount': str(existing.bet_amount),
+                    'wallet_balance': float(wallet.available_coins),
+                    'already_joined': True,
+                    **_table_payload(game, players),
+                },
+            }, status=status.HTTP_200_OK)
+
         wallet = WalletService.get_or_create_wallet(req_user)
         if amount > wallet.available_coins:
             return Response({
@@ -85,113 +264,123 @@ class RummyTableBuyInView(RummyBaseAPIView):
                 'data': {'available_coins': str(wallet.available_coins), 'required_coins': str(amount)},
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        ref = round_id or f"RUMMY-BUYIN-{req_user.id}"
         try:
-            wallet, tx = RummyWalletRepository.deduct_bet(
-                user=req_user,
-                amount=amount,
-                game_id=ref,
-                room_name='Rummy Table',
-            )
+            result = RummyRoomService.join_room(req_user, room.id, amount)
         except Exception as exc:
-            return Response({'success': False, 'message': getattr(exc, 'message', str(exc))}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                'success': False,
+                'message': getattr(exc, 'message', str(exc)),
+            }, status=getattr(exc, 'http_status', status.HTTP_400_BAD_REQUEST))
+
+        game = RummyGameRepository.get_session(result['game_id'])
+        players = RummyGameRepository.get_players(game)
+        wallet = WalletService.get_or_create_wallet(req_user)
         return Response({
             'success': True,
             'data': {
-                'round_id': ref,
+                'round_id': round_id or str(game.id),
                 'bet_amount': str(amount),
                 'wallet_balance': float(wallet.available_coins),
-                'transaction_id': str(tx.id),
+                **_table_payload(game, players),
             },
         }, status=status.HTTP_200_OK)
 
 
+class RummyTableStatusView(RummyBaseAPIView):
+    """GET /api/rummy/table/status/?game_id=... : Poll for a second real player."""
+
+    def get(self, request):
+        game_id = request.query_params.get('game_id')
+        if not game_id:
+            return Response({'success': False, 'message': 'game_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        game = RummyGameRepository.get_session(game_id)
+        players = RummyGameRepository.get_players(game)
+        return Response({
+            'success': True,
+            'data': _table_payload(game, players),
+        }, status=status.HTTP_200_OK)
+
+
 class RummyTableSettleWinView(RummyBaseAPIView):
-    """POST /api/rummy/table/settle-win/: Idempotently credit Rummy winnings to the caller's wallet."""
+    """POST /api/rummy/table/settle-win/: Settle a server-validated Rummy win.
+
+    A declaration payload (``groups`` or flat ``hand`` plus ``wild_joker``) is
+    required unless the round was already settled. Coins move only through
+    ``RummySettlementService`` after the validator accepts the hand.
+    """
 
     def post(self, request):
         req_user = _authenticated_user_or_none(request)
         if req_user is None:
             return Response({'success': False, 'message': 'Authentication credentials were not provided.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        win_raw = request.data.get('win_amount') or request.data.get('amount')
-        round_id = str(request.data.get('round_id') or '').strip()
-        if not round_id:
-            return Response({'success': False, 'message': 'round_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            win_amount = Decimal(str(win_raw))
-        except Exception:
-            return Response({'success': False, 'message': 'Invalid win_amount.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        if win_amount <= Decimal('0.00'):
-            wallet = WalletService.get_or_create_wallet(req_user)
-            return Response({'success': True, 'data': {'wallet_balance': float(wallet.available_coins), 'net_payout': 0.0}})
-
-        # Require a matching GAME_BET transaction for this round_id and cap payout to max 6-player pot
-        bet_tx = WalletTransaction.objects.filter(
-            user=req_user,
-            transaction_type=WalletTransaction.TransactionType.DEBIT,
-            category=WalletTransaction.Category.GAME_BET,
-            reference_id=round_id,
-        ).first()
-        if not bet_tx:
-            return Response(
-                {'success': False, 'message': 'No matching buy-in transaction found for this round.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        max_payout = bet_tx.amount * Decimal('6')
-        if win_amount > max_payout:
-            return Response(
-                {'success': False, 'message': 'win_amount exceeds maximum table pot.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Idempotency guard: prevent duplicate credit for the same round_id
-        already = WalletTransaction.objects.filter(
-            user=req_user,
-            transaction_type=WalletTransaction.TransactionType.CREDIT,
-            category=WalletTransaction.Category.GAME_WIN,
-            reference_id=round_id,
-        ).exists()
-        if already:
-            wallet = WalletService.get_or_create_wallet(req_user)
+        game_id = str(request.data.get('game_id') or '').strip()
+        game, player = _active_table_player(req_user, game_id or None)
+        if game is None or player is None:
             return Response({
-                'success': True,
-                'data': {
-                    'round_id': round_id,
-                    'wallet_balance': float(wallet.available_coins),
-                    'already_settled': True,
-                },
-            })
+                'success': False,
+                'message': 'No active Rummy table found. Buy in before declaring.',
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-        dist = AgentCommissionService.distribute_win_with_commission(
-            user=req_user,
-            gross_payout=win_amount,
-            reference_id=round_id,
-            description=f"Rummy Table Win ({round_id})",
-            category=WalletTransaction.Category.GAME_WIN,
-        )
+        humans = _human_players(game)
+        if len(humans) < game.room.min_players:
+            return Response({
+                'success': False,
+                'message': f"At least {game.room.min_players} real players are required to settle a Rummy table.",
+                'data': {'human_count': len(humans), 'min_players': game.room.min_players, 'ready': False},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        already_settled = game.is_settled
+        if already_settled:
+            if game.winner_id != req_user.id:
+                return Response({
+                    'success': False,
+                    'message': 'No valid Rummy win found for this round. Declare a valid hand first.',
+                }, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            validation, error = _validate_declaration_payload(request, game)
+            if error is not None:
+                return Response(
+                    {'success': False, 'code': 'INVALID_DECLARATION', 'message': error},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not validation['valid']:
+                return Response({
+                    'success': False,
+                    'code': 'INVALID_DECLARATION',
+                    'message': validation['reason'],
+                    'data': {'ready': True, 'valid': False, 'score': validation.get('score', 0)},
+                }, status=status.HTTP_400_BAD_REQUEST)
+            _settle_declaration(game, req_user, validation)
+            game.refresh_from_db()
+
+        wallet = WalletService.get_or_create_wallet(req_user)
         return Response({
             'success': True,
             'data': {
-                'round_id': round_id,
-                'gross_payout': float(dist['gross_payout']),
-                'commission_deducted': float(dist['commission_amount']),
-                'net_payout': float(dist['net_user_payout']),
-                'wallet_balance': float(dist['user_wallet'].available_coins),
+                'game_id': str(game.id),
+                'gross_payout': float(game.winning_amount),
+                'net_payout': float(game.winning_amount),
+                'wallet_balance': float(wallet.available_coins),
+                'already_settled': already_settled,
             },
         }, status=status.HTTP_200_OK)
 
 
 class RummyTableActionView(RummyBaseAPIView):
-    """POST /api/rummy/table/action/: Record and validate Rummy table gameplay actions (draw, discard, declare, drop)."""
+    """POST /api/rummy/table/action/: Validate Rummy table gameplay actions.
+
+    - Every action is rejected until at least two real humans are seated.
+    - ``declare`` is only accepted when the submitted 13-card melds form a
+      valid Rummy declaration; otherwise the player stays in the game and no
+      coins move.
+    """
 
     ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop'}
 
     def post(self, request):
         action = str(request.data.get('action') or '').strip().lower()
+        game_id = str(request.data.get('game_id') or '').strip()
         round_id = str(request.data.get('round_id') or '').strip()
         card = request.data.get('card')
 
@@ -200,20 +389,69 @@ class RummyTableActionView(RummyBaseAPIView):
                 {'success': False, 'message': f"Invalid action '{action}'."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not round_id:
+
+        game, player = _active_table_player(request.user, game_id or None)
+        if game is None or player is None:
             return Response(
-                {'success': False, 'message': 'round_id is required.'},
-                status=status.HTTP_400_BAD_REQUEST,
+                {'success': False, 'message': 'You are not seated at this Rummy table.'},
+                status=status.HTTP_403_FORBIDDEN,
             )
+
+        humans = _human_players(game)
+        if len(humans) < game.room.min_players:
+            return Response({
+                'success': False,
+                'message': (
+                    f"At least {game.room.min_players} real players are required to play Rummy "
+                    f"(currently {len(humans)}). Waiting for another player..."
+                ),
+                'data': {'human_count': len(humans), 'min_players': game.room.min_players, 'ready': False},
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        if action == 'declare':
+            if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
+                return Response(
+                    {'success': False, 'message': 'This Rummy round has already been settled.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            validation, error = _validate_declaration_payload(request, game)
+            if error is not None:
+                return Response(
+                    {'success': False, 'code': 'INVALID_DECLARATION', 'message': error},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not validation['valid']:
+                return Response({
+                    'success': False,
+                    'code': 'INVALID_DECLARATION',
+                    'message': validation['reason'],
+                    'data': {'ready': True, 'valid': False, 'score': validation.get('score', 0)},
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            result = _settle_declaration(game, request.user, validation)
+            wallet = WalletService.get_or_create_wallet(request.user)
+            return Response({
+                'success': True,
+                'data': {
+                    'game_id': str(game.id),
+                    'round_id': round_id or str(game.id),
+                    'valid': True,
+                    'winning_amount': result.get('winning_amount'),
+                    'pot_amount': result.get('pot_amount'),
+                    'groups': validation['groups'],
+                    'wallet_balance': float(wallet.available_coins),
+                },
+            }, status=status.HTTP_200_OK)
 
         wallet = WalletService.get_or_create_wallet(request.user)
         return Response({
             'success': True,
             'data': {
-                'round_id': round_id,
+                'game_id': str(game.id),
+                'round_id': round_id or str(game.id),
                 'action': action,
                 'card': card,
+                'ready': True,
                 'wallet_balance': float(wallet.available_coins),
             },
         }, status=status.HTTP_200_OK)
-

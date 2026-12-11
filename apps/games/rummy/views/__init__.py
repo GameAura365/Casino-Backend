@@ -13,6 +13,7 @@ from .wallet_views import (
     RummyWalletBalanceView,
     RummyWalletHistoryView,
     RummyTableBuyInView,
+    RummyTableStatusView,
     RummyTableSettleWinView,
     RummyTableActionView,
 )
@@ -32,6 +33,7 @@ __all__ = [
     'RummyWalletBalanceView',
     'RummyWalletHistoryView',
     'RummyTableBuyInView',
+    'RummyTableStatusView',
     'RummyTableSettleWinView',
     'RummyTableActionView',
 ]

@@ -169,3 +169,181 @@ class RummyEndToEndTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.available_coins, Decimal('0.00'))
 
+    def test_table_blocks_single_player_from_starting_or_finishing(self):
+        # First human buys in: seated, but the table is not ready yet.
+        r1 = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-SOLO-1'},
+            format='json',
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertFalse(r1.data['data']['ready'])
+        self.assertEqual(r1.data['data']['human_count'], 1)
+        game_id = r1.data['data']['game_id']
+
+        # A single person may not draw/take any table action.
+        blocked = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': game_id, 'action': 'draw_closed'},
+            format='json',
+        )
+        self.assertEqual(blocked.status_code, 400)
+        self.assertFalse(blocked.data['success'])
+        self.assertIn('2 real players', blocked.data['message'])
+
+        # A single person may not finish/declare either.
+        solo_declare = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': game_id, 'action': 'declare', 'groups': []},
+            format='json',
+        )
+        self.assertEqual(solo_declare.status_code, 400)
+
+        # Status polling reports the table is still waiting.
+        status_resp = self.c1.get(f'/api/rummy/table/status/?game_id={game_id}')
+        self.assertEqual(status_resp.status_code, 200)
+        self.assertFalse(status_resp.data['data']['ready'])
+        self.assertEqual(status_resp.data['data']['human_count'], 1)
+
+        # Second human buys in to the same table -> ready.
+        r2 = self.c2.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-SOLO-2'},
+            format='json',
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.data['data']['ready'])
+        self.assertEqual(r2.data['data']['human_count'], 2)
+        self.assertEqual(r2.data['data']['game_id'], game_id)
+
+        # An invalid finish is rejected and no coins move.
+        wallet_before = WalletService.get_or_create_wallet(self.p1)
+        before_balance = wallet_before.available_coins
+        invalid_groups = [[
+            'A_SPADES', '2_HEARTS', '3_CLUBS', '4_DIAMONDS', '5_SPADES',
+            '6_HEARTS', '7_CLUBS', '8_DIAMONDS', '9_SPADES', '10_HEARTS',
+            'J_CLUBS', 'Q_DIAMONDS', 'K_SPADES',
+        ]]
+        invalid = self.c1.post(
+            '/api/rummy/table/action/',
+            {
+                'game_id': game_id,
+                'action': 'declare',
+                'wild_joker': '2_CLUBS',
+                'groups': invalid_groups,
+            },
+            format='json',
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.data['code'], 'INVALID_DECLARATION')
+        wallet_before.refresh_from_db()
+        self.assertEqual(wallet_before.available_coins, before_balance)
+
+        # A valid finish is accepted, settles the real pot, and credits only once.
+        valid_groups = [
+            ['A_SPADES', '2_SPADES', '3_SPADES'],
+            ['4_HEARTS', '5_HEARTS', '6_HEARTS'],
+            ['7_DIAMONDS', '8_DIAMONDS', '9_DIAMONDS'],
+            ['K_SPADES', 'K_HEARTS', 'K_CLUBS', 'K_DIAMONDS'],
+        ]
+        valid = self.c1.post(
+            '/api/rummy/table/action/',
+            {
+                'game_id': game_id,
+                'action': 'declare',
+                'wild_joker': '2_CLUBS',
+                'groups': valid_groups,
+            },
+            format='json',
+        )
+        self.assertEqual(valid.status_code, 200)
+        self.assertTrue(valid.data['data']['valid'])
+        self.assertEqual(Decimal(str(valid.data['data']['winning_amount'])), Decimal('180.00'))
+        self.assertEqual(Decimal(str(valid.data['data']['wallet_balance'])), Decimal('1080.00'))
+
+        # settle-win can only confirm the server-validated result, never invent one.
+        no_game = self.c1.post(
+            '/api/rummy/table/settle-win/',
+            {'round_id': 'RUMMY-SOLO-1', 'win_amount': '99999'},
+            format='json',
+        )
+        self.assertEqual(no_game.status_code, 400)
+
+        settle = self.c1.post(
+            '/api/rummy/table/settle-win/',
+            {'game_id': game_id, 'round_id': 'RUMMY-SOLO-1', 'win_amount': '99999'},
+            format='json',
+        )
+        self.assertEqual(settle.status_code, 200)
+        self.assertEqual(Decimal(str(settle.data['data']['wallet_balance'])), Decimal('1080.00'))
+
+        # The losing player cannot claim the win.
+        loser_settle = self.c2.post(
+            '/api/rummy/table/settle-win/',
+            {'game_id': game_id, 'round_id': 'RUMMY-SOLO-2'},
+            format='json',
+        )
+        self.assertEqual(loser_settle.status_code, 400)
+
+    def test_settle_win_validates_the_hand_before_paying(self):
+        r1 = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-SETTLE-1'},
+            format='json',
+        )
+        self.assertEqual(r1.status_code, 200)
+        game_id = r1.data['data']['game_id']
+
+        r2 = self.c2.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-SETTLE-2'},
+            format='json',
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.data['data']['ready'])
+
+        wallet = WalletService.get_or_create_wallet(self.p1)
+        starting_balance = wallet.available_coins
+
+        # Forging a win amount without a valid hand is rejected and pays nothing.
+        forged = self.c1.post(
+            '/api/rummy/table/settle-win/',
+            {'game_id': game_id, 'win_amount': '99999'},
+            format='json',
+        )
+        self.assertEqual(forged.status_code, 400)
+        self.assertEqual(forged.data['code'], 'INVALID_DECLARATION')
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, starting_balance)
+
+        # A server-validated hand settles the pot at the server-computed payout.
+        valid_groups = [
+            ['A_SPADES', '2_SPADES', '3_SPADES'],
+            ['4_HEARTS', '5_HEARTS', '6_HEARTS'],
+            ['7_DIAMONDS', '8_DIAMONDS', '9_DIAMONDS'],
+            ['K_SPADES', 'K_HEARTS', 'K_CLUBS', 'K_DIAMONDS'],
+        ]
+        settled = self.c1.post(
+            '/api/rummy/table/settle-win/',
+            {
+                'game_id': game_id,
+                'groups': valid_groups,
+                'wild_joker': '2_CLUBS',
+            },
+            format='json',
+        )
+        self.assertEqual(settled.status_code, 200)
+        self.assertEqual(Decimal(str(settled.data['data']['gross_payout'])), Decimal('180.00'))
+        self.assertFalse(settled.data['data']['already_settled'])
+
+        # Replaying the same settlement is idempotent.
+        replay = self.c1.post(
+            '/api/rummy/table/settle-win/',
+            {'game_id': game_id},
+            format='json',
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.data['data']['already_settled'])
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, Decimal('1080.00'))
+

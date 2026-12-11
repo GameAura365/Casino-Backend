@@ -18,6 +18,7 @@ from .views import (
     RummyWalletBalanceView,
     RummyWalletHistoryView,
     RummyTableBuyInView,
+    RummyTableStatusView,
     RummyTableSettleWinView,
     RummyTableActionView,
 )
@@ -39,6 +40,7 @@ urlpatterns = [
     path('wallet/balance/', RummyWalletBalanceView.as_view(), name='wallet-balance'),
     path('wallet/history/', RummyWalletHistoryView.as_view(), name='wallet-history'),
     path('table/buy-in/', RummyTableBuyInView.as_view(), name='table-buy-in'),
+    path('table/status/', RummyTableStatusView.as_view(), name='table-status'),
     path('table/settle-win/', RummyTableSettleWinView.as_view(), name='table-settle-win'),
     path('table/action/', RummyTableActionView.as_view(), name='table-action'),
 ]
