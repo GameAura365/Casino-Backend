@@ -56,31 +56,10 @@ DELUXE_RATE_DEFS = [
         'requires_session': False,
     },
     {
-        'id': 'SINGLE_PANNA',
-        'backend_type': 'single_pana',
-        'label': 'Single Panna',
-        'multiplier': 140,
-        'requires_session': True,
-    },
-    {
-        'id': 'DOUBLE_PANNA',
-        'backend_type': 'double_pana',
-        'label': 'Double Panna',
-        'multiplier': 280,
-        'requires_session': True,
-    },
-    {
         'id': 'TRIPLE_PANNA',
         'backend_type': 'triple_pana',
         'label': 'Triple Panna',
         'multiplier': 600,
-        'requires_session': True,
-    },
-    {
-        'id': 'HALF_SANGAM',
-        'backend_type': 'half_sangam',
-        'label': 'Half Sangam',
-        'multiplier': 1000,
         'requires_session': True,
     },
     {
@@ -92,6 +71,7 @@ DELUXE_RATE_DEFS = [
     },
 ]
 
+REMOVED_DELUXE_TYPES = ('SINGLE_PANNA', 'DOUBLE_PANNA', 'HALF_SANGAM')
 DELUXE_DEF_BY_ID = {d['id']: d for d in DELUXE_RATE_DEFS}
 BACKEND_TO_DELUXE_DEF = {d['backend_type']: d for d in DELUXE_RATE_DEFS}
 DEFAULT_DELUXE_RATES_MAP = {d['id']: d['multiplier'] for d in DELUXE_RATE_DEFS}
@@ -150,24 +130,11 @@ class DeluxeMatkaService:
             if not re.match(r'^\d{2}$', cleaned):
                 raise ValidationException(message='Enter a 2-digit Jodi (00-99).')
             return cleaned
-        if gt in ('SINGLE_PANNA', 'DOUBLE_PANNA', 'TRIPLE_PANNA'):
-            expected_kind = gt.split('_')[0].lower()
-            ok, _kind, err = cls.validate_panna(cleaned, expected_kind=expected_kind)
+        if gt == 'TRIPLE_PANNA':
+            ok, _kind, err = cls.validate_panna(cleaned, expected_kind='triple')
             if not ok:
                 raise ValidationException(message=err)
             return cleaned
-        if gt == 'HALF_SANGAM':
-            parts = [p.strip() for p in cleaned.split('-')]
-            if len(parts) != 2:
-                raise ValidationException(message='Format must be Ank-Panna (e.g. 8-790).')
-            first, second = parts
-            ank_panna = bool(re.match(r'^\d$', first)) and cls.validate_panna(second)[0]
-            panna_ank = cls.validate_panna(first)[0] and bool(re.match(r'^\d$', second))
-            if not ank_panna and not panna_ank:
-                raise ValidationException(
-                    message='Enter valid Ank (0-9) and valid 3-digit Panna separated by "-".'
-                )
-            return f"{first}-{second}"
         if gt == 'FULL_SANGAM':
             parts = [p.strip() for p in cleaned.split('-')]
             if len(parts) != 2:
@@ -201,13 +168,17 @@ class DeluxeMatkaService:
                 'is_active': True,
             },
         )
-        updated_fields = []
+        updated = False
         current_rates = dict(market.deluxe_rates or {})
+        for old_key in REMOVED_DELUXE_TYPES:
+            if old_key in current_rates:
+                current_rates.pop(old_key, None)
+                updated = True
         for k, v in DEFAULT_DELUXE_RATES_MAP.items():
             if k not in current_rates:
                 current_rates[k] = v
-                updated_fields.append('deluxe_rates')
-        if updated_fields and not created:
+                updated = True
+        if updated and not created:
             market.deluxe_rates = current_rates
             market.save(update_fields=['deluxe_rates', 'updated_at'])
         return market
@@ -359,7 +330,9 @@ class DeluxeMatkaService:
         rates_payload = data.get('rates')
         if rates_payload is not None:
             next_rates = dict(DEFAULT_DELUXE_RATES_MAP)
-            next_rates.update(market.deluxe_rates or {})
+            for k, v in (market.deluxe_rates or {}).items():
+                if k in DELUXE_DEF_BY_ID:
+                    next_rates[k] = v
             if isinstance(rates_payload, list):
                 for entry in rates_payload:
                     if not isinstance(entry, dict):

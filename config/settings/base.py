@@ -83,6 +83,10 @@ LOCAL_APPS = [
     'apps.games.teenpatti',
     'apps.games.rummy',
     'apps.matches',
+    # External Live Sports APIs disabled (uncomment to re-enable):
+    # 'apps.cricket',
+    # 'apps.football',
+    # 'apps.tennis',
     'apps.notifications',
 ]
 
@@ -369,4 +373,27 @@ LOGGING = {
         },
     },
 }
+
+# # Cricket Data API (CricAPI)
+# CRICKET_DATA_API_TOKEN = os.getenv('CRICKET_DATA_API_TOKEN', '').strip()
+# CRICKET_DATA_API_BASE_URL = (
+#     os.getenv('CRICKET_DATA_API_BASE_URL', 'https://api.cricapi.com/v1').strip().rstrip('/')
+# )
+# CRICKET_DATA_CACHE_SECONDS = max(15, int(os.getenv('CRICKET_DATA_CACHE_SECONDS', '120')))
+#
+# # Football Data API (API-Football / API-Sports v3)
+# FOOTBALL_DATA_API_TOKEN = os.getenv('FOOTBALL_DATA_API_TOKEN', '').strip()
+# FOOTBALL_DATA_API_BASE_URL = (
+#     os.getenv('FOOTBALL_DATA_API_BASE_URL', 'https://v3.football.api-sports.io').strip().rstrip('/')
+# )
+# FOOTBALL_DATA_CACHE_SECONDS = max(15, int(os.getenv('FOOTBALL_DATA_CACHE_SECONDS', '45')))
+#
+# # Tennis Data API (Live Tennis API v1)
+# TENNIS_DATA_API_TOKEN = os.getenv('TENNIS_DATA_API_TOKEN', '').strip()
+# TENNIS_DATA_API_BASE_URL = (
+#     os.getenv('TENNIS_DATA_API_BASE_URL', 'https://api.livetennisapi.com/api/public/v1').strip().rstrip('/')
+# )
+# TENNIS_DATA_CACHE_SECONDS = max(15, int(os.getenv('TENNIS_DATA_CACHE_SECONDS', '30')))
+
+
 

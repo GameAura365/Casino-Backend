@@ -237,6 +237,10 @@ urlpatterns = [
     path('api/rooms/', include('apps.rooms.urls', namespace='legacy-rooms')),
     path('api/game-sessions/', include('apps.game_sessions.urls', namespace='legacy-game-sessions')),
     path('api/notifications/', include('apps.notifications.urls', namespace='legacy-notifications')),
+    # External Live Sports APIs disabled (uncomment to re-enable):
+    # path('api/cricket/', include('apps.cricket.urls', namespace='cricket')),
+    # path('api/football/', include('apps.football.urls', namespace='football')),
+    # path('api/tennis/', include('apps.tennis.urls', namespace='tennis')),
 
     # Admin Management Endpoints
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-direct'),

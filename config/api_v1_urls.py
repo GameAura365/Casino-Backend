@@ -34,6 +34,11 @@ urlpatterns = [
     # Match Rooms & Gameplay Sessions
     path('matches/', include('apps.matches.urls', namespace='matches')),
 
+    # External Live Sports APIs disabled (uncomment to re-enable):
+    # path('cricket/', include('apps.cricket.urls', namespace='cricket-v1')),
+    # path('football/', include('apps.football.urls', namespace='football-v1')),
+    # path('tennis/', include('apps.tennis.urls', namespace='tennis-v1')),
+
     # In-App Real-time Notifications
     path('notifications/', include('apps.notifications.urls', namespace='notifications')),
 ]

@@ -729,11 +729,13 @@ class CasinoManagerLiveEnginesView(APIView):
     def get(self, request):
         from apps.games.services.casino_manager_live_service import CasinoManagerLiveEngineService
         engines = CasinoManagerLiveEngineService.get_live_engines()
-        return standard_response(
+        resp = standard_response(
             data={'engines': engines, 'count': len(engines)},
             message='Live game engine configurations retrieved successfully.',
             status_code=status.HTTP_200_OK,
         )
+        resp['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        return resp
 
 
 class CasinoManagerLiveEngineDeclareView(APIView):

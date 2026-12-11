@@ -131,6 +131,22 @@ class CasinoManagerLiveEngineService:
             'lastDeclaredWinner': None,
         }
 
+    @staticmethod
+    def _latest_declared_winner(game_type: str, now) -> Optional[str]:
+        recent = (
+            LiveGameRound.objects.filter(
+                game_type=game_type,
+                status=LiveGameRound.Status.COMPLETED,
+                winning_side__gt='',
+                settled_at__gte=now - timezone.timedelta(minutes=15),
+            )
+            .order_by('-settled_at', '-id')
+            .first()
+        )
+        if not recent:
+            return None
+        return DISPLAY_WINNER_LABELS.get(recent.winning_side, recent.winning_side or None)
+
     @classmethod
     def _build_andar_bahar_engine(cls, now) -> Dict[str, Any]:
         min_bet, max_bet = cls._get_game_bounds(['andar-bahar', 'andhar-bahar', 'andhra_bhar'], 10.0, 50000.0)
@@ -151,6 +167,7 @@ class CasinoManagerLiveEngineService:
             ],
         })
         if not lr:
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('ANDHRA_BHAR', now)
             return base
 
         state = lr.get_timer_state(now=now)
@@ -168,10 +185,12 @@ class CasinoManagerLiveEngineService:
             base['phase'] = 'LIVE'
             base['secondsLeft'] = state['declaration_remaining_seconds']
             base['canDeclare'] = True
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('ANDHRA_BHAR', now)
         else:
             base['phase'] = 'RESULT'
             base['secondsLeft'] = 0
             base['canDeclare'] = False
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('ANDHRA_BHAR', now)
 
         base['userBets'] = [
             {
@@ -223,6 +242,7 @@ class CasinoManagerLiveEngineService:
             ],
         })
         if not lr:
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('LUCKY_7', now)
             return base
 
         state = lr.get_timer_state(now=now)
@@ -240,10 +260,12 @@ class CasinoManagerLiveEngineService:
             base['phase'] = 'LIVE'
             base['secondsLeft'] = state['declaration_remaining_seconds']
             base['canDeclare'] = True
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('LUCKY_7', now)
         else:
             base['phase'] = 'RESULT'
             base['secondsLeft'] = 0
             base['canDeclare'] = False
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('LUCKY_7', now)
 
         base['userBets'] = [
             {
@@ -319,6 +341,7 @@ class CasinoManagerLiveEngineService:
             ],
         })
         if not lr:
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('DRAGON_TIGER', now)
             return base
 
         state = lr.get_timer_state(now=now)
@@ -336,10 +359,12 @@ class CasinoManagerLiveEngineService:
             base['phase'] = 'LIVE'
             base['secondsLeft'] = state['declaration_remaining_seconds']
             base['canDeclare'] = True
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('DRAGON_TIGER', now)
         else:
             base['phase'] = 'RESULT'
             base['secondsLeft'] = 0
             base['canDeclare'] = False
+            base['lastDeclaredWinner'] = cls._latest_declared_winner('DRAGON_TIGER', now)
 
         base['userBets'] = [
             {

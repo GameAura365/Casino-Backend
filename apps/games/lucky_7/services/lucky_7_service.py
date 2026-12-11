@@ -163,6 +163,8 @@ class Lucky7Service:
             description=f"Lucky 7 Bet ({bet_type_clean}) - {bet_id}",
         )
 
+        transaction.on_commit(lambda: LiveRoundService._notify_manager_live('LUCKY_7', event_type='bet_placed'))
+
         state = live_round.get_timer_state(now=now)
         return {
             "betId": bet.bet_id,

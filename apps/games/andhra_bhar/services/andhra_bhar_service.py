@@ -345,6 +345,8 @@ class AndhraBharService:
             live_round=live_round,
         )
 
+        transaction.on_commit(lambda: LiveRoundService._notify_manager_live('ANDHRA_BHAR', event_type='bet_placed'))
+
         state = live_round.get_timer_state(now=now)
         return {
             "gameId": game_round.game_id,

@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsAdminOrManagerRole
 from apps.games.matka.models import MatkaBet, MatkaHoliday, MatkaMarket, MatkaRate, MatkaResult, MatkaSettlement
-from apps.games.matka.services import MatkaService, ensure_default_seed
+from apps.games.matka.services import MatkaService, REMOVED_MATKA_TYPES, ensure_default_seed
 from core.utils import standard_response
 
 
@@ -238,7 +238,7 @@ class MatkaAdminRateListView(APIView):
 
     def get(self, request):
         ensure_default_seed()
-        rates = MatkaRate.objects.all().order_by('id')
+        rates = MatkaRate.objects.exclude(game_type_id__in=REMOVED_MATKA_TYPES).order_by('id')
         data = [
             {
                 'gameTypeId': r.game_type_id,

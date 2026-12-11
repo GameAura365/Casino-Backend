@@ -123,7 +123,7 @@ class LiveRoundService:
             return created
 
     @staticmethod
-    def _notify_manager_live(game_type: str) -> None:
+    def _notify_manager_live(game_type: str, event_type: str = 'live_round_started') -> None:
         try:
             from asgiref.sync import async_to_sync
             from channels.layers import get_channel_layer
@@ -134,7 +134,7 @@ class LiveRoundService:
                     'casino_manager_live',
                     {
                         'type': 'dragon_tiger_broadcast',
-                        'payload': {'type': 'live_round_started', 'game_type': game_type},
+                        'payload': {'type': event_type, 'game_type': game_type},
                     },
                 )
         except Exception:
@@ -226,6 +226,7 @@ class LiveRoundService:
         return settled
 
     @classmethod
+    @transaction.atomic
     def _auto_settle(cls, live_round: LiveGameRound, now=None) -> None:
         now = now or timezone.now()
         lr = LiveGameRound.objects.select_for_update().filter(pk=live_round.pk).first()
@@ -378,6 +379,7 @@ class LiveRoundService:
             raise ValidationException(message=f"Live declaration not supported for '{game_type}'.")
 
         lr.refresh_from_db()
+        transaction.on_commit(lambda g=gt: cls._notify_manager_live(g, event_type='round_declared'))
         return lr
 
     # ------------------------------------------------------------------

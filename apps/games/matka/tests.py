@@ -373,4 +373,22 @@ class DeluxeMatkaEndToEndTests(TestCase):
         statuses = [b['status'] for b in my_bets.data['data']['bets']]
         self.assertEqual(statuses, ['WON', 'WON', 'WON'])
 
+        # Removed bet types (Single Panna, Double Panna, Half Sangam) are excluded from rates & rejected on bet placement
+        state_resp = self.client.get('/api/matka/deluxe/')
+        rate_ids = [r['id'] for r in state_resp.data['data']['rates']]
+        self.assertEqual(rate_ids, ['SINGLE_ANK', 'JODI', 'TRIPLE_PANNA', 'FULL_SANGAM'])
+
+        with patch('apps.games.matka.deluxe_service._ist_now', return_value=fixed_open_now):
+            for removed_id, sample_num in (
+                ('SINGLE_PANNA', '128'),
+                ('DOUBLE_PANNA', '244'),
+                ('HALF_SANGAM', '8-790'),
+            ):
+                rej = self.client.post(
+                    '/api/matka/deluxe/place-bet/',
+                    {'bets': [{'gameType': removed_id, 'session': 'OPEN', 'number': sample_num, 'stake': 10}]},
+                    format='json',
+                )
+                self.assertEqual(rej.status_code, status.HTTP_400_BAD_REQUEST)
+
 

@@ -33,6 +33,8 @@ from apps.wallets.models import WalletTransaction
 from core.exceptions import EntityNotFoundException, ValidationException
 
 
+REMOVED_MATKA_TYPES = ('single_pana', 'double_pana', 'half_sangam')
+
 DEFAULT_RATES = [
     {
         'game_type_id': 'single_digit',
@@ -61,32 +63,6 @@ DEFAULT_RATES = [
         'badge': 'High Win',
     },
     {
-        'game_type_id': 'single_pana',
-        'game_type_name': 'Single Pana',
-        'tagline': 'Pick 3 distinct digits in order',
-        'description': 'Matches 3 unique digits out of 120 canonical single panas.',
-        'payout_multiplier': Decimal('150.00'),
-        'payout_ratio': '1:150',
-        'min_bet': Decimal('10.00'),
-        'max_bet': Decimal('5000.00'),
-        'enabled': True,
-        'requires_session': True,
-        'badge': '120 Panas',
-    },
-    {
-        'game_type_id': 'double_pana',
-        'game_type_name': 'Double Pana',
-        'tagline': 'Pick 3 digits with 2 repeated',
-        'description': 'Matches 3 digits with one pair repeated out of 90 canonical double panas.',
-        'payout_multiplier': Decimal('300.00'),
-        'payout_ratio': '1:300',
-        'min_bet': Decimal('10.00'),
-        'max_bet': Decimal('3000.00'),
-        'enabled': True,
-        'requires_session': True,
-        'badge': '90 Panas',
-    },
-    {
         'game_type_id': 'triple_pana',
         'game_type_name': 'Triple Pana',
         'tagline': 'Pick all 3 identical digits',
@@ -98,19 +74,6 @@ DEFAULT_RATES = [
         'enabled': True,
         'requires_session': True,
         'badge': 'Jackpot',
-    },
-    {
-        'game_type_id': 'half_sangam',
-        'game_type_name': 'Half Sangam',
-        'tagline': 'Pana + Ank or Ank + Pana',
-        'description': 'Matches Open Pana with Close Ank, OR Open Ank with Close Pana.',
-        'payout_multiplier': Decimal('1400.00'),
-        'payout_ratio': '1:1400',
-        'min_bet': Decimal('10.00'),
-        'max_bet': Decimal('2000.00'),
-        'enabled': True,
-        'requires_session': False,
-        'badge': 'Mega Win',
     },
     {
         'game_type_id': 'full_sangam',
@@ -432,6 +395,8 @@ def ensure_default_seed() -> None:
     if not MatkaRate.objects.exists():
         for r in DEFAULT_RATES:
             MatkaRate.objects.get_or_create(game_type_id=r['game_type_id'], defaults=r)
+    else:
+        MatkaRate.objects.filter(game_type_id__in=REMOVED_MATKA_TYPES, enabled=True).update(enabled=False)
 
     now_ist = _ist_now()
     today_str = now_ist.date().isoformat()
@@ -576,7 +541,7 @@ class MatkaService:
     @classmethod
     def get_rates_dict_for_user(cls) -> Dict[str, Any]:
         ensure_default_seed()
-        rates = MatkaRate.objects.all().order_by('id')
+        rates = MatkaRate.objects.exclude(game_type_id__in=REMOVED_MATKA_TYPES).order_by('id')
         return {
             r.game_type_id: {
                 'type': r.game_type_id,
@@ -797,6 +762,8 @@ class MatkaService:
             raise ValidationException(message=f"Betting is currently closed for {market.name}.")
 
         gt = RATE_ALIAS_MAP.get(str(game_type).strip().lower(), str(game_type).strip().lower())
+        if gt in REMOVED_MATKA_TYPES:
+            raise ValidationException(message=f"Matka game type '{game_type}' is no longer supported.")
         rate = MatkaRate.objects.filter(game_type_id=gt).first()
         if not rate:
             raise ValidationException(message=f"Unsupported Matka game type '{game_type}'.")
@@ -1242,6 +1209,8 @@ class MatkaService:
     def update_rate(cls, game_type_id: str, new_rate: str, min_bet=None, max_bet=None) -> MatkaRate:
         ensure_default_seed()
         gt = RATE_ALIAS_MAP.get(str(game_type_id).strip().lower(), str(game_type_id).strip().lower())
+        if gt in REMOVED_MATKA_TYPES:
+            raise ValidationException(message=f"Matka game type '{game_type_id}' is no longer supported.")
         rate = MatkaRate.objects.filter(game_type_id=gt).first()
         if not rate:
             raise EntityNotFoundException(message=f"Matka rate '{game_type_id}' not found.")
