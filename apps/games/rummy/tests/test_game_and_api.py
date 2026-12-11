@@ -315,3 +315,41 @@ class RummyEndToEndTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.available_coins, Decimal('1080.00'))
 
+    def test_forfeit_closes_the_round_and_next_buy_in_charges_again(self):
+        first = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-FORFEIT-1'},
+            format='json',
+        )
+        self.assertEqual(first.status_code, 200)
+        first_game_id = first.data['data']['game_id']
+        wallet = WalletService.get_or_create_wallet(self.p1)
+        self.assertEqual(wallet.available_coins, Decimal('900.00'))
+
+        # Forfeiting settles the session with no winner and pays nobody.
+        forfeit = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': first_game_id, 'action': 'forfeit'},
+            format='json',
+        )
+        self.assertEqual(forfeit.status_code, 200)
+        self.assertTrue(forfeit.data['data']['settled'])
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, Decimal('900.00'))
+
+        game = RummyGameSession.objects.get(id=first_game_id)
+        self.assertTrue(game.is_settled)
+        self.assertIsNone(game.winner_id)
+
+        # The closed session cannot be reused: the next buy-in is a new game
+        # and debits the stake again.
+        second = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-FORFEIT-2'},
+            format='json',
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertNotEqual(second.data['data']['game_id'], first_game_id)
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, Decimal('800.00'))
+

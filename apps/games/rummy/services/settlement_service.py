@@ -118,10 +118,12 @@ class RummySettlementService:
                 'games_won': player_score.games_won,
             })
 
-        # Check if all non-winner players are bots (all bots lost)
-        human_players = [p for p in players if not getattr(p.user, 'is_bot', False) and p.user_id != winner_user.id]
-        bot_players = [p for p in players if getattr(p.user, 'is_bot', False) and p.user_id != winner_user.id]
-        all_bots_lost = len(bot_players) > 0 and len(human_players) == 0 and winner_user and not getattr(winner_user, 'is_bot', False)
+        # Check if all non-winner players are bots (all bots lost). A forfeit
+        # settles with no winner, so guard the winner lookups.
+        winner_id = winner_user.id if winner_user else None
+        human_players = [p for p in players if not getattr(p.user, 'is_bot', False) and p.user_id != winner_id]
+        bot_players = [p for p in players if getattr(p.user, 'is_bot', False) and p.user_id != winner_id]
+        all_bots_lost = len(bot_players) > 0 and len(human_players) == 0 and winner_user is not None and not getattr(winner_user, 'is_bot', False)
         
         # Check if session should continue (max games not reached and not all bots lost)
         session_should_continue = not scoreboard.is_complete() and not all_bots_lost

@@ -11,9 +11,9 @@ All wallet-mutating Rummy endpoints require an authenticated caller. The wallet
 owner is ALWAYS derived from the JWT (`request.user`); callers may never supply
 a username/mobile number to act on someone else's wallet.
 
-The table endpoints are backed by a real RummyGameSession so that a single
-human can never play (or cash out) a table on their own, and a declaration is
-only accepted when it is a valid 13-card Rummy hand.
+The table endpoints are backed by a real RummyGameSession so that coins only
+move through server-side settlement: a declaration is accepted only when it is
+a valid 13-card Rummy hand, and losing/forfeited rounds close the session.
 """
 from decimal import Decimal
 from rest_framework import status
@@ -362,7 +362,7 @@ class RummyTableActionView(RummyBaseAPIView):
       coins move.
     """
 
-    ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop'}
+    ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop', 'forfeit'}
 
     def post(self, request):
         action = str(request.data.get('action') or '').strip().lower()
@@ -382,6 +382,25 @@ class RummyTableActionView(RummyBaseAPIView):
                 {'success': False, 'message': 'You are not seated at this Rummy table.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        if action == 'forfeit':
+            # An invalid declaration / bot win ends the round with no payout.
+            # Closing the session prevents the next buy-in from reusing a free
+            # waiting seat.
+            if not game.is_settled:
+                RummySettlementService.settle_game(game.id, None)
+                game.refresh_from_db()
+            wallet = WalletService.get_or_create_wallet(request.user)
+            return Response({
+                'success': True,
+                'data': {
+                    'game_id': str(game.id),
+                    'round_id': round_id or str(game.id),
+                    'action': action,
+                    'settled': True,
+                    'wallet_balance': float(wallet.available_coins),
+                },
+            }, status=status.HTTP_200_OK)
 
         if action == 'declare':
             if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
