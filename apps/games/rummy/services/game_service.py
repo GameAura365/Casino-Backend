@@ -95,12 +95,9 @@ class RummyGameService:
         if not any(p.user_id == user.id for p in players):
             raise NotPlayerTurnError("Only a player seated in the room can start the game.")
 
-        human_players = [p for p in players if not getattr(p.user, 'is_bot', False)]
-        if len(human_players) < game.room.min_players:
+        if len(players) < game.room.min_players:
             raise InvalidGameStateError(
-                f"At least {game.room.min_players} real players are required to start "
-                f"(currently {len(human_players)} real player"
-                f"{'' if len(human_players) == 1 else 's'})."
+                f"At least {game.room.min_players} players are required to start (currently {len(players)})."
             )
 
         hands, closed_deck, open_pile, wild_joker = RummyDeckService.deal_game(len(players))
@@ -546,36 +543,24 @@ class RummyGameService:
             if result and result.get('all_bots_lost'):
                 raise InvalidGameStateError("All bots lost in previous game. Cannot continue with single human player.")
         
-        # Rejoining players must still include enough real humans. Playing on
-        # with bots only would let one person keep a table running alone.
-        prev_players = RummyGameRepository.get_players(last_game) if last_game else []
-        rejoining = [
-            pg for pg in prev_players
-            if pg.status != RummyPlayerGame.Status.WAITING
-        ]
-        real_rejoining = [
-            pg for pg in rejoining if not getattr(pg.user, 'is_bot', False)
-        ]
-        if len(real_rejoining) < room.min_players:
-            raise InvalidGameStateError(
-                f"At least {room.min_players} real players are required to continue "
-                f"(currently {len(real_rejoining)})."
-            )
-
         # Create new waiting session
         session = RummyGameSession.objects.create(room=room, status=RummyGameSession.Status.WAITING)
-
-        for pg in rejoining:
-            RummyPlayerGame.objects.create(
-                user=pg.user,
-                game=session,
-                seat_index=pg.seat_index,
-                bet_amount=pg.bet_amount,
-                status=RummyPlayerGame.Status.WAITING,
-            )
-            session.pot_amount += pg.bet_amount
-        session.save(update_fields=['pot_amount', 'updated_at'])
-
+        
+        # Get previous game players to rejoin
+        if last_game:
+            prev_players = RummyGameRepository.get_players(last_game)
+            for pg in prev_players:
+                if pg.status != RummyPlayerGame.Status.WAITING:  # Only rejoin active players
+                    RummyPlayerGame.objects.create(
+                        user=pg.user,
+                        game=session,
+                        seat_index=pg.seat_index,
+                        bet_amount=pg.bet_amount,
+                        status=RummyPlayerGame.Status.WAITING,
+                    )
+                    session.pot_amount += pg.bet_amount
+            session.save(update_fields=['pot_amount', 'updated_at'])
+        
         return {
             'game_id': str(session.id),
             'room_id': str(room.id),

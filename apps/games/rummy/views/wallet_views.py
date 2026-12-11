@@ -48,9 +48,9 @@ def _authenticated_user_or_none(request):
 def _resolve_table_room() -> RummyRoom:
     """Return the shared real-money Rummy table, creating it on first use.
 
-    Every table buy-in joins this single room so two different humans land in
-    the same waiting session. Bots are never seated here, which is what makes
-    the "at least two real players" rule meaningful.
+    Every table buy-in joins this single room. A lone human still plays a
+    normal 6-seat table: the other seats are the client-simulated bots, so one
+    player is always ``ready``.
     """
     room, _ = RummyRoom.objects.get_or_create(
         room_name=TABLE_ROOM_NAME,
@@ -66,13 +66,6 @@ def _resolve_table_room() -> RummyRoom:
     return room
 
 
-def _human_players(game: RummyGameSession):
-    return [
-        p for p in RummyGameRepository.get_players(game)
-        if not getattr(p.user, 'is_bot', False)
-    ]
-
-
 def _table_payload(game: RummyGameSession, players) -> dict:
     humans = [p for p in players if not getattr(p.user, 'is_bot', False)]
     return {
@@ -83,7 +76,8 @@ def _table_payload(game: RummyGameSession, players) -> dict:
         'players_count': len(players),
         'human_count': len(humans),
         'min_players': game.room.min_players,
-        'ready': len(humans) >= game.room.min_players,
+        # A single seated human plays against the bots filled in by the client.
+        'ready': len(players) >= 1,
         'players': [
             {
                 'user_id': p.user_id,
@@ -198,9 +192,9 @@ class RummyWalletHistoryView(RummyBaseAPIView):
 class RummyTableBuyInView(RummyBaseAPIView):
     """POST /api/rummy/table/buy-in/: Join the real table and reserve the stake.
 
-    The player is seated in a real RummyGameSession. The table is only
-    considered ``ready`` once at least two real humans have bought in; until
-    then no gameplay action is accepted.
+    The player is seated in a real RummyGameSession. The remaining seats are
+    backed by the bots the client draws, so a single human can start a round
+    immediately; buy-in is still idempotent so a retry never double-debits.
     """
 
     def post(self, request):
@@ -287,7 +281,7 @@ class RummyTableBuyInView(RummyBaseAPIView):
 
 
 class RummyTableStatusView(RummyBaseAPIView):
-    """GET /api/rummy/table/status/?game_id=... : Poll for a second real player."""
+    """GET /api/rummy/table/status/?game_id=... : Inspect the current table."""
 
     def get(self, request):
         game_id = request.query_params.get('game_id')
@@ -320,14 +314,6 @@ class RummyTableSettleWinView(RummyBaseAPIView):
             return Response({
                 'success': False,
                 'message': 'No active Rummy table found. Buy in before declaring.',
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        humans = _human_players(game)
-        if len(humans) < game.room.min_players:
-            return Response({
-                'success': False,
-                'message': f"At least {game.room.min_players} real players are required to settle a Rummy table.",
-                'data': {'human_count': len(humans), 'min_players': game.room.min_players, 'ready': False},
             }, status=status.HTTP_400_BAD_REQUEST)
 
         already_settled = game.is_settled
@@ -370,7 +356,7 @@ class RummyTableSettleWinView(RummyBaseAPIView):
 class RummyTableActionView(RummyBaseAPIView):
     """POST /api/rummy/table/action/: Validate Rummy table gameplay actions.
 
-    - Every action is rejected until at least two real humans are seated.
+    - A single human plays normally; bots fill the rest of the table client-side.
     - ``declare`` is only accepted when the submitted 13-card melds form a
       valid Rummy declaration; otherwise the player stays in the game and no
       coins move.
@@ -396,17 +382,6 @@ class RummyTableActionView(RummyBaseAPIView):
                 {'success': False, 'message': 'You are not seated at this Rummy table.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
-
-        humans = _human_players(game)
-        if len(humans) < game.room.min_players:
-            return Response({
-                'success': False,
-                'message': (
-                    f"At least {game.room.min_players} real players are required to play Rummy "
-                    f"(currently {len(humans)}). Waiting for another player..."
-                ),
-                'data': {'human_count': len(humans), 'min_players': game.room.min_players, 'ready': False},
-            }, status=status.HTTP_400_BAD_REQUEST)
 
         if action == 'declare':
             if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
