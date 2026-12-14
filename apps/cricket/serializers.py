@@ -1,188 +1,207 @@
-"""Serializers and mappers for CricketData matches -> User/Admin payloads."""
+"""Serializers and mappers for Sportradar Cricket v2 -> User/Admin payloads."""
 import hashlib
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from .constants import DEFAULT_ODDS_PAIR_POOL
-
-TEAM_CODE_RE = re.compile(r'\s*\[([A-Za-z0-9]{2,6})\]\s*$')
-
-
-def _extract_team_name_and_code(raw_name: str) -> tuple[str, str]:
-    text = str(raw_name or '').strip()
-    match = TEAM_CODE_RE.search(text)
-    if match:
-        code = match.group(1).upper()
-        name = TEAM_CODE_RE.sub('', text).strip()
-        return name or code, code
-    clean = re.sub(r'[^A-Za-z0-9 ]+', '', text).strip()
-    short = ''.join(part[0] for part in clean.split()[:3]).upper() if clean else 'TBD'
-    return text or 'TBD', short[:4] or 'TBD'
+from .constants import BALL_BY_BALL_OUTCOMES, DEFAULT_ODDS_PAIR_POOL
 
 
 def _slug_id(value: str) -> str:
     return re.sub(r'[^a-z0-9_-]+', '-', str(value or '').lower()).strip('-') or 'cricket-series'
 
 
-def _build_score_summary(scores: List[Dict[str, Any]]) -> str:
-    parts: List[str] = []
-    for item in scores[:2]:
-        inning = str(item.get('inning') or '').strip()
-        runs = item.get('r')
-        wickets = item.get('w')
-        overs = item.get('o')
-        if runs is None:
-            continue
-        score_text = f"{runs}/{wickets}" if wickets is not None else f"{runs}"
-        if overs is not None:
-            score_text = f"{score_text} ({overs} ov)"
-        label = inning.split(' Inning')[0].strip().title() if inning else ''
-        parts.append(f"{label}: {score_text}".strip() if label else score_text)
-    return ' | '.join(parts)
+def _competitor_code(comp: Dict[str, Any]) -> str:
+    abbr = str(comp.get('abbreviation') or '').strip().upper()
+    if abbr:
+        return abbr[:6]
+    name = re.sub(r'[^A-Za-z0-9 ]+', '', str(comp.get('name') or '')).strip()
+    return (''.join(part[0] for part in name.split()[:3]).upper() or 'TBD')[:4]
 
 
-def normalize_current_match(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize an entry from CricAPI /v1/currentMatches."""
-    match_id = str(raw.get('id') or '').strip()
-    teams_raw = [str(t) for t in (raw.get('teams') or []) if t]
-    team_info_raw = raw.get('teamInfo') or []
-    team_info_by_name = {
-        str(ti.get('name') or '').strip().lower(): ti
-        for ti in team_info_raw
-        if isinstance(ti, dict)
-    }
+def _resolve_match_state(raw_status: str) -> str:
+    s = str(raw_status or '').strip().lower()
+    if s in ('live', 'in_progress', 'inprogress', '1st_innings', '2nd_innings', 'delayed', 'interrupted'):
+        return 'live'
+    if s in ('closed', 'ended', 'complete', 'completed', 'finished', 'abandoned', 'cancelled'):
+        return 'finished'
+    return 'upcoming'
+
+
+def normalize_sportradar_event(
+    event: Dict[str, Any],
+    status_obj: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Normalize a Sportradar Cricket v2 sport_event (+ optional sport_event_status)."""
+    match_id = str(event.get('id') or '').strip()
+    status_data = status_obj if isinstance(status_obj, dict) else {}
+    raw_status = str(status_data.get('status') or event.get('status') or 'not_started').strip().lower()
+    match_status_text = str(status_data.get('match_status') or raw_status or 'Scheduled').replace('_', ' ').title()
+    match_state = _resolve_match_state(raw_status)
+
+    competitors = [c for c in (event.get('competitors') or []) if isinstance(c, dict)][:2]
+    home_comp = next((c for c in competitors if c.get('qualifier') == 'home'), competitors[0] if len(competitors) > 0 else {})
+    away_comp = next((c for c in competitors if c.get('qualifier') == 'away'), competitors[1] if len(competitors) > 1 else {})
+
+    home_scores: List[str] = []
+    away_scores: List[str] = []
+    scores_list: List[Dict[str, Any]] = []
+    current_inning = status_data.get('current_inning')
+    display_overs = status_data.get('display_overs')
+    period_scores = [p for p in (status_data.get('period_scores') or []) if isinstance(p, dict)]
+
+    for p in period_scores:
+        p_num = p.get('number')
+        disp = str(p.get('display_score') or '').strip()
+        h_runs = p.get('home_score')
+        a_runs = p.get('away_score')
+        h_wkts = p.get('home_wickets')
+        a_wkts = p.get('away_wickets')
+
+        is_current = current_inning is not None and p_num == current_inning
+        ov_str = f" ({display_overs} ov)" if (is_current and display_overs is not None) else ''
+
+        if (a_runs or 0) > 0 or a_wkts is not None or (
+            is_current and 'away' in str(status_data.get('match_status') or '').lower()
+        ):
+            score_label = disp or (f"{a_runs}/{a_wkts}" if a_wkts is not None else str(a_runs or 0))
+            away_scores.append(f"{score_label}{ov_str}")
+            scores_list.append({
+                'inning': f"{away_comp.get('name') or 'Away'} Inning {p_num or ''}".strip(),
+                'runs': a_runs,
+                'wickets': a_wkts,
+                'overs': display_overs if is_current else None,
+            })
+
+        if (h_runs or 0) > 0 or h_wkts is not None or (
+            is_current and 'home' in str(status_data.get('match_status') or '').lower()
+        ):
+            score_label = disp or (f"{h_runs}/{h_wkts}" if h_wkts is not None else str(h_runs or 0))
+            home_scores.append(f"{score_label}{ov_str}")
+            scores_list.append({
+                'inning': f"{home_comp.get('name') or 'Home'} Inning {p_num or ''}".strip(),
+                'runs': h_runs,
+                'wickets': h_wkts,
+                'overs': display_overs if is_current else None,
+            })
+
+    if not period_scores and status_data.get('display_score'):
+        ov_str = f" ({display_overs} ov)" if display_overs is not None else ''
+        summary_txt = f"{status_data.get('display_score')}{ov_str}"
+        if 'away' in str(status_data.get('match_status') or '').lower():
+            away_scores.append(summary_txt)
+        else:
+            home_scores.append(summary_txt)
 
     teams: List[Dict[str, str]] = []
-    for t_name in teams_raw[:2]:
-        info = team_info_by_name.get(t_name.lower(), {})
-        clean_name, derived_short = _extract_team_name_and_code(t_name)
+    for comp in competitors:
+        is_home = comp.get('id') == home_comp.get('id')
+        score_str = ' & '.join(home_scores if is_home else away_scores)
         teams.append({
-            'name': clean_name,
-            'shortName': str(info.get('shortname') or derived_short),
-            'logo': str(info.get('img') or ''),
-            'score': '',
+            'id': str(comp.get('id') or ''),
+            'name': str(comp.get('name') or 'TBD'),
+            'shortName': _competitor_code(comp),
+            'logo': '',
+            'score': score_str,
         })
 
-    scores: List[Dict[str, Any]] = []
-    team_innings: List[List[str]] = [[] for _ in teams]
-    for s in (raw.get('score') or []):
-        if not isinstance(s, dict):
-            continue
-        inning_name = str(s.get('inning') or '')
-        entry = {
-            'inning': inning_name,
-            'runs': s.get('r'),
-            'wickets': s.get('w'),
-            'overs': s.get('o'),
-        }
-        scores.append(entry)
-        inning_prefix = inning_name.split(' Inning')[0].strip().lower()
-        target_part = inning_prefix.split(',')[-1].strip() if ',' in inning_prefix else inning_prefix
-        score_txt = f"{s.get('r')}/{s.get('w')}" if s.get('w') is not None else f"{s.get('r')}"
-        if s.get('o') is not None:
-            score_txt += f" ({s.get('o')} ov)"
+    score_summary_parts = [f"{t['shortName']}: {t['score']}" for t in teams if t.get('score')]
+    score_summary = ' | '.join(score_summary_parts)
 
-        matched_idx = None
-        for idx, team in enumerate(teams):
-            t_low = team['name'].lower()
-            if t_low == target_part or t_low in target_part:
-                matched_idx = idx
-                break
-        if matched_idx is None:
-            for idx, team in enumerate(teams):
-                if team['name'].lower() in inning_prefix:
-                    matched_idx = idx
-                    break
-        if matched_idx is not None:
-            team_innings[matched_idx].append(score_txt)
+    tournament = event.get('tournament') or {}
+    season = event.get('season') or {}
+    venue_obj = event.get('venue') or {}
+    series_name = str(season.get('name') or tournament.get('name') or 'International Cricket')
+    match_type = str(tournament.get('type') or 'T20').upper()
 
-    for idx, team in enumerate(teams):
-        if team_innings[idx]:
-            team['score'] = ' & '.join(team_innings[idx])
-
-    started = bool(raw.get('matchStarted'))
-    ended = bool(raw.get('matchEnded'))
-    if ended:
-        match_state = 'finished'
-    elif started:
-        match_state = 'live'
-    else:
-        match_state = 'upcoming'
-
-    name = str(raw.get('name') or ' vs '.join(t['name'] for t in teams) or 'Cricket Match')
-    series_parts = [p.strip() for p in name.split(',')]
-    derived_series = series_parts[-1] if len(series_parts) >= 2 else str(raw.get('venue') or 'International Cricket')
-
-    score_summary = _build_score_summary(raw.get('score') or [])
-
-    return {
-        'id': match_id,
-        'name': name,
-        'matchType': str(raw.get('matchType') or 't20').upper(),
-        'series': str(raw.get('series') or derived_series),
-        'seriesId': str(raw.get('series_id') or _slug_id(derived_series)),
-        'venue': str(raw.get('venue') or ''),
-        'dateTimeGMT': str(raw.get('dateTimeGMT') or raw.get('date') or ''),
-        'status': str(raw.get('status') or ''),
-        'matchState': match_state,
-        'inPlay': match_state == 'live',
-        'teams': teams,
-        'scores': scores,
-        'scoreSummary': score_summary,
-    }
-
-
-def normalize_cric_score(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize an entry from CricAPI /v1/cricScore."""
-    match_id = str(raw.get('id') or '').strip()
-    t1_name, t1_code = _extract_team_name_and_code(str(raw.get('t1') or 'Team 1'))
-    t2_name, t2_code = _extract_team_name_and_code(str(raw.get('t2') or 'Team 2'))
-    t1s = str(raw.get('t1s') or '').strip()
-    t2s = str(raw.get('t2s') or '').strip()
-
-    ms = str(raw.get('ms') or '').strip().lower()
-    if ms == 'live':
-        match_state = 'live'
-    elif ms == 'result':
-        match_state = 'finished'
-    else:
-        match_state = 'upcoming'
-
-    series = str(raw.get('series') or 'Cricket Series')
-    score_parts = []
-    if t1s:
-        score_parts.append(f"{t1_code}: {t1s}")
-    if t2s:
-        score_parts.append(f"{t2_code}: {t2s}")
-    score_summary = ' | '.join(score_parts)
+    t1_name = teams[0]['name'] if len(teams) > 0 else 'Team A'
+    t2_name = teams[1]['name'] if len(teams) > 1 else 'Team B'
 
     return {
         'id': match_id,
         'name': f"{t1_name} vs {t2_name}",
-        'matchType': str(raw.get('matchType') or 't20').upper(),
-        'series': series,
-        'seriesId': _slug_id(series),
-        'venue': '',
-        'dateTimeGMT': str(raw.get('dateTimeGMT') or ''),
-        'status': str(raw.get('status') or ''),
+        'matchType': match_type,
+        'series': series_name,
+        'seriesId': str(season.get('id') or tournament.get('id') or _slug_id(series_name)),
+        'venue': str(venue_obj.get('name') or venue_obj.get('city_name') or ''),
+        'dateTimeGMT': str(event.get('scheduled') or ''),
+        'status': match_status_text,
         'matchState': match_state,
         'inPlay': match_state == 'live',
-        'teams': [
-            {
-                'name': t1_name,
-                'shortName': t1_code,
-                'logo': str(raw.get('t1img') or ''),
-                'score': t1s,
-            },
-            {
-                'name': t2_name,
-                'shortName': t2_code,
-                'logo': str(raw.get('t2img') or ''),
-                'score': t2s,
-            },
-        ],
-        'scores': [],
+        'teams': teams,
+        'scores': scores_list,
         'scoreSummary': score_summary,
+    }
+
+
+def normalize_sportradar_timeline(
+    timeline_raw: List[Dict[str, Any]],
+    status_obj: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Extract recent ball-by-ball deliveries and build the nextBallMarket payload."""
+    deliveries: List[Dict[str, Any]] = []
+    for item in timeline_raw or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('type') or '').lower() != 'ball':
+            continue
+        batting = item.get('batting_params') or {}
+        bowling = item.get('bowling_params') or {}
+        striker = (batting.get('striker') or {}).get('name') or ''
+        non_striker = (batting.get('non_striker') or {}).get('name') or ''
+        bowler = (bowling.get('bowler') or {}).get('name') or ''
+        runs_scored = batting.get('runs_scored')
+        extra_runs = bowling.get('extra_runs_conceded')
+        wicket_info = item.get('wicket') or item.get('dismissal')
+
+        deliveries.append({
+            'id': str(item.get('id') or ''),
+            'inning': item.get('inning'),
+            'overNumber': item.get('over_number'),
+            'ballNumber': item.get('ball_number'),
+            'displayOvers': str(item.get('display_overs') or ''),
+            'displayScore': str(item.get('display_score') or ''),
+            'runsScored': runs_scored if runs_scored is not None else 0,
+            'extraRuns': extra_runs if extra_runs is not None else 0,
+            'isBoundary': bool(batting.get('hit_to_boundary')),
+            'isWicket': bool(wicket_info),
+            'striker': striker,
+            'nonStriker': non_striker,
+            'bowler': bowler,
+            'time': str(item.get('time') or ''),
+        })
+
+    recent = list(reversed(deliveries[-24:]))
+
+    status_data = status_obj if isinstance(status_obj, dict) else {}
+    current_inning = int(status_data.get('current_inning') or (deliveries[-1]['inning'] if deliveries else 1) or 1)
+    if deliveries:
+        last = deliveries[-1]
+        ov_num = int(last.get('overNumber') or 1)
+        b_num = int(last.get('ballNumber') or 0)
+        if b_num >= 6:
+            next_over_display = f"{ov_num}.1"
+            next_over = ov_num + 1
+            next_ball = 1
+        else:
+            next_over_display = f"{max(0, ov_num - 1)}.{b_num + 1}"
+            next_over = ov_num
+            next_ball = b_num + 1
+    else:
+        next_over = 1
+        next_ball = 1
+        next_over_display = '0.1'
+
+    next_ball_market = {
+        'inning': current_inning,
+        'nextOverNumber': next_over,
+        'nextBallNumber': next_ball,
+        'nextBallLabel': f"Inning {current_inning} • Ball {next_over_display}",
+        'options': [dict(opt) for opt in BALL_BY_BALL_OUTCOMES],
+    }
+
+    return {
+        'timeline': recent,
+        'nextBallMarket': next_ball_market,
     }
 
 
@@ -200,9 +219,6 @@ def to_binary_market(match: Dict[str, Any]) -> Dict[str, Any]:
     b1, l1, b2, l2 = _odds_for_match(match.get('id', ''))
     score_summary = match.get('scoreSummary') or match.get('status') or 'Match Odds'
     open_date = str(match.get('dateTimeGMT') or '')
-    if open_date and not open_date.endswith('Z') and '+' not in open_date:
-        open_date = f"{open_date}Z" if 'T' in open_date else open_date
-
     event_id = f"cric-{match['id']}"
     is_finished = match.get('matchState') == 'finished'
 
@@ -253,7 +269,7 @@ def to_admin_sport_event(match: Dict[str, Any]) -> Dict[str, Any]:
     dt_str = str(match.get('dateTimeGMT') or '').replace('T', ' ')[:16]
 
     return {
-        'id': f"CRIC-{str(match.get('id') or '')[:12]}",
+        'id': f"CRIC-{str(match.get('id') or '')[:14]}",
         'externalId': match.get('id'),
         'sport': 'Cricket',
         'league': match.get('series') or 'Cricket Series',
@@ -266,4 +282,3 @@ def to_admin_sport_event(match: Dict[str, Any]) -> Dict[str, Any]:
         'matchedVolume': 0,
         'matchType': match.get('matchType') or 'T20',
     }
-

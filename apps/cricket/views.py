@@ -1,11 +1,12 @@
-"""REST API Views for Live Cricket Data (User & Admin portals)."""
+"""REST API Views for Sportradar Cricket Data & Team-Side / Ball-by-Ball Bets."""
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsAdminOrManagerRole
 from core.utils import standard_response
 
+from .bet_services import CricketBetError, CricketBetService
 from .client import CricketApiError
 from .constants import DEFAULT_MATCH_LIMIT
 from .services import CricketDataService
@@ -90,7 +91,7 @@ class CricketScoresView(APIView):
 
 
 class CricketMatchDetailView(APIView):
-    """GET /api/cricket/matches/<match_id>/ — Single cricket match detail."""
+    """GET /api/cricket/matches/<match_id>/ — Match scorecard + ball-by-ball timeline."""
     permission_classes = [AllowAny]
 
     def get(self, request, match_id: str):
@@ -110,6 +111,40 @@ class CricketMatchDetailView(APIView):
             data=payload,
             message='Cricket match detail retrieved successfully.',
         ))
+
+
+class CricketBetPlaceView(APIView):
+    """POST /api/cricket/bets/place/ — Place a Team-Side or Ball-by-Ball coin bet."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        try:
+            result = CricketBetService.place_bet(request.user, request.data or {})
+        except CricketBetError as exc:
+            return standard_response(
+                success=False,
+                message=exc.message,
+                status_code=exc.status_code,
+            )
+        return standard_response(
+            data=result,
+            message='Cricket bet placed successfully.',
+            status_code=status.HTTP_201_CREATED,
+        )
+
+
+class CricketBetListView(APIView):
+    """GET /api/cricket/bets/ — List authenticated user's cricket bets."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        match_id = str(request.query_params.get('match_id') or '').strip()
+        limit = _parse_int_param(request.query_params.get('limit'), 50)
+        bets = CricketBetService.list_user_bets(request.user, match_id=match_id, limit=limit)
+        return standard_response(
+            data={'bets': bets},
+            message='Cricket bets retrieved successfully.',
+        )
 
 
 class AdminCricketMatchesView(APIView):
@@ -133,8 +168,12 @@ class AdminCricketMatchesView(APIView):
                 status_code=exc.status_code,
             )
         return _no_cache(standard_response(
-            data=payload,
+            data={
+                'events': payload['events'],
+                'matches': payload['matches'],
+                'counts': payload['counts'],
+                'fromCache': payload['fromCache'],
+                'fetchedAt': payload['fetchedAt'],
+            },
             message='Admin cricket events retrieved successfully.',
-            status_code=status.HTTP_200_OK,
         ))
-

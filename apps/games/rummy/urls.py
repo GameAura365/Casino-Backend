@@ -5,6 +5,7 @@ Top-level exact aliases (`/api/rooms/join`, `/api/game/start`, etc.) are also wi
 from django.urls import path
 from .views import (
     RummyDeclareGameView,
+    RummyCheckDeclareView,
     RummyDiscardCardView,
     RummyDrawCardView,
     RummyDropGameView,
@@ -19,6 +20,7 @@ from .views import (
     RummyWalletHistoryView,
     RummyTableBuyInView,
     RummyTableStatusView,
+    RummyTableCheckDeclareView,
     RummyTableSettleWinView,
     RummyTableActionView,
 )
@@ -34,6 +36,7 @@ urlpatterns = [
     path('game/draw-card/', RummyDrawCardView.as_view(), name='game-draw-card'),
     path('game/discard-card/', RummyDiscardCardView.as_view(), name='game-discard-card'),
     path('game/declare/', RummyDeclareGameView.as_view(), name='game-declare'),
+    path('game/check-declare/', RummyCheckDeclareView.as_view(), name='game-check-declare'),
     path('game/drop/', RummyDropGameView.as_view(), name='game-drop'),
     path('game/status/', RummyGameStatusView.as_view(), name='game-status'),
     path('game/result/', RummyGameResultView.as_view(), name='game-result'),
@@ -41,6 +44,7 @@ urlpatterns = [
     path('wallet/history/', RummyWalletHistoryView.as_view(), name='wallet-history'),
     path('table/buy-in/', RummyTableBuyInView.as_view(), name='table-buy-in'),
     path('table/status/', RummyTableStatusView.as_view(), name='table-status'),
+    path('table/check-declare/', RummyTableCheckDeclareView.as_view(), name='table-check-declare'),
     path('table/settle-win/', RummyTableSettleWinView.as_view(), name='table-settle-win'),
     path('table/action/', RummyTableActionView.as_view(), name='table-action'),
 ]

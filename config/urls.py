@@ -345,6 +345,8 @@ urlpatterns = [
     path('api/agent/wallet/balance/', WalletBalanceView.as_view(), name='agent-wallet-balance-direct'),
 
     # User Authentication & Profile Endpoints (/api/user/...)
+    path('api/cricket/', include('apps.cricket.urls')),
+    path('api/sports/', include('apps.sports.urls')),
     path('api/user/login/', UserLoginView.as_view(), name='user-login-direct'),
     path('api/user/seamless-token/', SeamlessUserTokenView.as_view(), name='user-seamless-token-direct'),
     path('api/auth/seamless-token/', SeamlessUserTokenView.as_view(), name='auth-seamless-token-direct'),

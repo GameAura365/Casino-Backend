@@ -353,3 +353,58 @@ class RummyEndToEndTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.available_coins, Decimal('800.00'))
 
+    def test_table_payload_includes_bot_opponent_and_check_declare_and_drop(self):
+        join = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-CHECK-1'},
+            format='json',
+        )
+        self.assertEqual(join.status_code, 200)
+        data = join.data['data']
+        self.assertGreaterEqual(data['players_count'], 2)
+        self.assertGreaterEqual(data['bots_count'], 1)
+        self.assertTrue(data['ready'])
+        game_id = data['game_id']
+
+        invalid_groups = [[
+            'A_SPADES', '2_HEARTS', '3_CLUBS', '4_DIAMONDS', '5_SPADES',
+            '6_HEARTS', '7_CLUBS', '8_DIAMONDS', '9_SPADES', '10_HEARTS',
+            'J_CLUBS', 'Q_DIAMONDS', 'K_SPADES',
+        ]]
+        chk_bad = self.c1.post(
+            '/api/rummy/table/check-declare/',
+            {'game_id': game_id, 'wild_joker': '2_CLUBS', 'groups': invalid_groups},
+            format='json',
+        )
+        self.assertEqual(chk_bad.status_code, 200)
+        self.assertFalse(chk_bad.data['data']['valid'])
+        self.assertFalse(RummyGameSession.objects.get(id=game_id).is_settled)
+
+        valid_groups = [
+            ['A_SPADES', '2_SPADES', '3_SPADES'],
+            ['4_HEARTS', '5_HEARTS', '6_HEARTS'],
+            ['7_DIAMONDS', '8_DIAMONDS', '9_DIAMONDS'],
+            ['K_SPADES', 'K_HEARTS', 'K_CLUBS', 'K_DIAMONDS'],
+        ]
+        chk_ok = self.c1.post(
+            '/api/rummy/table/check-declare/',
+            {'game_id': game_id, 'wild_joker': '2_CLUBS', 'groups': valid_groups},
+            format='json',
+        )
+        self.assertEqual(chk_ok.status_code, 200)
+        self.assertTrue(chk_ok.data['data']['valid'])
+        self.assertGreaterEqual(chk_ok.data['data']['pure_sequences'], 1)
+        self.assertGreaterEqual(chk_ok.data['data']['total_sequences'], 2)
+        # Non-mutating check must NOT settle yet.
+        self.assertFalse(RummyGameSession.objects.get(id=game_id).is_settled)
+
+        # Dropping closes and settles the session so no single user plays dangling.
+        drop = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': game_id, 'action': 'drop'},
+            format='json',
+        )
+        self.assertEqual(drop.status_code, 200)
+        self.assertTrue(drop.data['data']['settled'])
+        self.assertTrue(RummyGameSession.objects.get(id=game_id).is_settled)
+

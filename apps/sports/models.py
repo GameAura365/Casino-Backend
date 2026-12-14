@@ -1,0 +1,99 @@
+"""Database models for Sportradar sports events and non-secret streaming session audit."""
+from django.conf import settings
+from django.db import models
+
+
+class SportsEvent(models.Model):
+    class SportType(models.TextChoices):
+        CRICKET = 'cricket', 'Cricket'
+        FOOTBALL = 'football', 'Football'
+        TENNIS = 'tennis', 'Tennis'
+
+    class EventStatus(models.TextChoices):
+        LIVE = 'live', 'Live'
+        UPCOMING = 'upcoming', 'Upcoming'
+        FINISHED = 'finished', 'Finished'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    external_event_id = models.CharField(max_length=128, unique=True, db_index=True)
+    sport = models.CharField(max_length=24, choices=SportType.choices, db_index=True)
+    tournament = models.CharField(max_length=200, blank=True, default='')
+    home_team = models.CharField(max_length=150)
+    away_team = models.CharField(max_length=150)
+    start_time = models.DateTimeField(null=True, blank=True, db_index=True)
+    status = models.CharField(
+        max_length=20,
+        choices=EventStatus.choices,
+        default=EventStatus.UPCOMING,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['status', 'start_time']
+        indexes = [
+            models.Index(fields=['sport', 'status']),
+        ]
+
+    @property
+    def name(self) -> str:
+        return f"{self.home_team} vs {self.away_team}"
+
+    def __str__(self) -> str:
+        return f"[{self.sport}] {self.external_event_id} ({self.status})"
+
+
+class StreamingSession(models.Model):
+    """
+    Tracks authorized Sportradar streaming session metadata without storing
+    sensitive stream tokens or temporary signed playback URLs permanently.
+    """
+
+    class StreamStatus(models.TextChoices):
+        AVAILABLE = 'AVAILABLE', 'Available'
+        UNAVAILABLE = 'UNAVAILABLE', 'Unavailable'
+        UNAUTHORIZED = 'UNAUTHORIZED', 'Unauthorized'
+        EXPIRED = 'EXPIRED', 'Expired'
+        SETUP_REQUIRED = 'SETUP_REQUIRED', 'Setup Required'
+
+    class StreamType(models.TextChoices):
+        LIVE = 'LIVE', 'Live'
+        VOD = 'VOD', 'VOD'
+        UNKNOWN = 'UNKNOWN', 'Unknown'
+
+    event = models.ForeignKey(
+        SportsEvent,
+        on_delete=models.CASCADE,
+        related_name='streaming_sessions',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='sports_streaming_sessions',
+    )
+    stream_status = models.CharField(
+        max_length=24,
+        choices=StreamStatus.choices,
+        default=StreamStatus.UNAVAILABLE,
+        db_index=True,
+    )
+    stream_type = models.CharField(
+        max_length=16,
+        choices=StreamType.choices,
+        default=StreamType.UNKNOWN,
+    )
+    expires_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['event', 'stream_status', '-created_at']),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.event.external_event_id} -> {self.stream_status} ({self.stream_type})"
+

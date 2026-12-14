@@ -94,6 +94,21 @@ class RummyDeclareGameView(RummyBaseAPIView):
         return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
 
 
+class RummyCheckDeclareView(RummyBaseAPIView):
+    """POST /api/game/check-declare - Non-mutating 13-card declaration validation check."""
+
+    def post(self, request):
+        serializer = DeclareGameSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = RummyGameService.check_declaration(
+            user=request.user,
+            game_id=serializer.validated_data['game_id'],
+            groups=serializer.validated_data.get('groups'),
+            discard_card=serializer.validated_data.get('discard_card'),
+        )
+        return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
+
+
 class RummyDropGameView(RummyBaseAPIView):
     """POST /api/game/drop"""
 

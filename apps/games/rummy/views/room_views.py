@@ -13,6 +13,7 @@ class RummyRoomListView(RummyBaseAPIView):
     """GET: List available Rummy rooms."""
 
     def get(self, request):
+        RummyRoomRepository.ensure_default_rooms()
         rooms = RummyRoomRepository.list_open_rooms()
         return Response({
             'success': True,

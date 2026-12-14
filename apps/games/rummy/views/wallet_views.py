@@ -68,22 +68,29 @@ def _resolve_table_room() -> RummyRoom:
 
 def _table_payload(game: RummyGameSession, players) -> dict:
     humans = [p for p in players if not getattr(p.user, 'is_bot', False)]
+    # Never run a 1-player room: a single seated human plays with bot opponents
+    # (at least 1 active bot, filling remaining seats up to max_players).
+    bot_seats_count = max(1, (game.room.max_players or 6) - len(players)) if len(players) == 1 else 0
+    total_seated = len(players) + bot_seats_count
     return {
         'game_id': str(game.id),
         'room_id': str(game.room_id),
         'status': game.status,
         'pot_amount': str(game.pot_amount),
-        'players_count': len(players),
+        'players_count': total_seated if len(players) >= 1 else 0,
         'human_count': len(humans),
-        'min_players': game.room.min_players,
-        # A single seated human plays against the bots filled in by the client.
-        'ready': len(players) >= 1,
+        'bots_count': bot_seats_count,
+        'min_players': max(2, game.room.min_players),
+        'max_players': game.room.max_players,
+        # Ready only when at least 2 total players (human + >=1 bot or >=2 humans) sit at table.
+        'ready': total_seated >= 2 and len(players) >= 1,
         'players': [
             {
                 'user_id': p.user_id,
                 'username': p.user.username,
                 'seat_index': p.seat_index,
                 'status': p.status,
+                'is_bot': bool(getattr(p.user, 'is_bot', False)),
             }
             for p in players
         ],
@@ -353,6 +360,57 @@ class RummyTableSettleWinView(RummyBaseAPIView):
         }, status=status.HTTP_200_OK)
 
 
+class RummyTableCheckDeclareView(RummyBaseAPIView):
+    """POST /api/rummy/table/check-declare/: Non-mutating Rummy hand validation check."""
+
+    def post(self, request):
+        game_id = str(request.data.get('game_id') or '').strip()
+        game, player = _active_table_player(request.user, game_id or None)
+        if game is None or player is None:
+            return Response(
+                {'success': False, 'message': 'You are not seated at an active Rummy table.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        validation, error = _validate_declaration_payload(request, game)
+        if error is not None:
+            return Response(
+                {
+                    'success': True,
+                    'data': {
+                        'valid': False,
+                        'reason': error,
+                        'score': 0,
+                        'groups': [],
+                        'pure_sequences': 0,
+                        'total_sequences': 0,
+                        'sets': 0,
+                    },
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        classified = validation.get('groups', [])
+        pure_count = sum(1 for g in classified if g.get('type') == 'PURE_SEQUENCE')
+        seq_count = sum(1 for g in classified if g.get('type') in ('PURE_SEQUENCE', 'IMPURE_SEQUENCE'))
+        set_count = sum(1 for g in classified if g.get('type') == 'SET')
+        return Response(
+            {
+                'success': True,
+                'data': {
+                    'valid': bool(validation.get('valid')),
+                    'reason': validation.get('reason', 'Valid 13-card Rummy declaration.'),
+                    'score': validation.get('score', 0),
+                    'groups': classified,
+                    'pure_sequences': pure_count,
+                    'total_sequences': seq_count,
+                    'sets': set_count,
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 class RummyTableActionView(RummyBaseAPIView):
     """POST /api/rummy/table/action/: Validate Rummy table gameplay actions.
 
@@ -383,10 +441,12 @@ class RummyTableActionView(RummyBaseAPIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if action == 'forfeit':
-            # An invalid declaration / bot win ends the round with no payout.
-            # Closing the session prevents the next buy-in from reusing a free
-            # waiting seat.
+        if action in ('forfeit', 'drop'):
+            # Dropping / forfeiting / invalid declaration ends the round with no
+            # payout and closes the session so no single player stays dangling.
+            if action == 'drop':
+                player.status = RummyPlayerGame.Status.DROPPED
+                player.save(update_fields=['status'])
             if not game.is_settled:
                 RummySettlementService.settle_game(game.id, None)
                 game.refresh_from_db()

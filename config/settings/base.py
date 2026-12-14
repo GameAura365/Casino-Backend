@@ -83,8 +83,9 @@ LOCAL_APPS = [
     'apps.games.teenpatti',
     'apps.games.rummy',
     'apps.matches',
-    # External Live Sports APIs disabled (uncomment to re-enable):
-    # 'apps.cricket',
+    # External Live Sports APIs (Cricket enabled via Sportradar; Football/Tennis remain disabled):
+    'apps.cricket',
+    'apps.sports',
     # 'apps.football',
     # 'apps.tennis',
     'apps.notifications',
@@ -260,6 +261,8 @@ REST_FRAMEWORK = {
         'agent_forgot_password': '10/minute',
         'agent_password_change': '15/minute',
         'change_password': '15/minute',
+        'sports_events': '120/minute',
+        'sports_stream': '60/minute',
     },
 }
 
@@ -374,12 +377,25 @@ LOGGING = {
     },
 }
 
-# # Cricket Data API (CricAPI)
-# CRICKET_DATA_API_TOKEN = os.getenv('CRICKET_DATA_API_TOKEN', '').strip()
-# CRICKET_DATA_API_BASE_URL = (
-#     os.getenv('CRICKET_DATA_API_BASE_URL', 'https://api.cricapi.com/v1').strip().rstrip('/')
-# )
-# CRICKET_DATA_CACHE_SECONDS = max(15, int(os.getenv('CRICKET_DATA_CACHE_SECONDS', '120')))
+# Cricket Data API (Sportradar Cricket v2)
+CRICKET_DATA_API_TOKEN = os.getenv('CRICKET_DATA_API_TOKEN', '').strip()
+CRICKET_DATA_API_BASE_URL = (
+    os.getenv('CRICKET_DATA_API_BASE_URL', 'https://api.sportradar.com/cricket-t2/en').strip().rstrip('/')
+)
+CRICKET_DATA_CACHE_SECONDS = max(15, int(os.getenv('CRICKET_DATA_CACHE_SECONDS', '45')))
+
+# Sportradar Audio-Visual (AV) Streaming & Player SDK Configuration
+SPORTRADAR_ENABLED = os.getenv('SPORTRADAR_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+SPORTRADAR_AV_API_BASE_URL = os.getenv('SPORTRADAR_AV_API_BASE_URL', '').strip().rstrip('/')
+SPORTRADAR_AV_API_TOKEN = os.getenv('SPORTRADAR_AV_API_TOKEN', '').strip()
+SPORTRADAR_PLAYER_LICENSE_KEY = os.getenv('SPORTRADAR_PLAYER_LICENSE_KEY', '').strip()
+SPORTRADAR_AV_STREAM_PATH_TEMPLATE = os.getenv('SPORTRADAR_AV_STREAM_PATH_TEMPLATE', '').strip()
+SPORTRADAR_API_TIMEOUT_SECONDS = max(3, int(os.getenv('SPORTRADAR_API_TIMEOUT_SECONDS', '10')))
+SPORTRADAR_ALLOWED_STREAM_DOMAINS = tuple(
+    d.strip().lower()
+    for d in os.getenv('SPORTRADAR_ALLOWED_STREAM_DOMAINS', 'sportradar.com,sportradar.ag').split(',')
+    if d.strip()
+)
 #
 # # Football Data API (API-Football / API-Sports v3)
 # FOOTBALL_DATA_API_TOKEN = os.getenv('FOOTBALL_DATA_API_TOKEN', '').strip()

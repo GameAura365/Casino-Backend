@@ -95,9 +95,10 @@ class RummyGameService:
         if not any(p.user_id == user.id for p in players):
             raise NotPlayerTurnError("Only a player seated in the room can start the game.")
 
-        if len(players) < game.room.min_players:
+        required_players = max(2, int(game.room.min_players or 2))
+        if len(players) < required_players:
             raise InvalidGameStateError(
-                f"At least {game.room.min_players} players are required to start (currently {len(players)})."
+                f"At least {required_players} players are required to start (currently {len(players)})."
             )
 
         hands, closed_deck, open_pile, wild_joker = RummyDeckService.deal_game(len(players))
@@ -355,6 +356,49 @@ class RummyGameService:
         return RummySettlementService.settle_game(game.id, user)
 
     @classmethod
+    def check_declaration(cls, user, game_id, groups=None, discard_card: Optional[str] = None) -> dict:
+        """Validate a 13-card declaration without mutating state or settling."""
+        game = RummyGameRepository.get_session(game_id)
+        if game.status != RummyGameSession.Status.ACTIVE:
+            raise InvalidGameStateError("Game is not active.")
+        player = RummyGameRepository.get_player(game, user)
+        if not player or player.status != RummyPlayerGame.Status.PLAYING:
+            raise InvalidGameStateError("You are not an active player in this game.")
+
+        hand = [c.strip().upper() for c in player.cards]
+        if player.has_drawn:
+            if not discard_card:
+                return {
+                    'valid': False,
+                    'reason': 'Select 1 card to discard (Finish Slot) before declaring with 13 cards.',
+                    'score': RummyValidatorService.calculate_hand_points(hand, game.wild_joker),
+                    'groups': [],
+                    'card_count': len(hand),
+                    'pure_sequences': 0,
+                    'total_sequences': 0,
+                    'sets': 0,
+                    'wild_joker': game.wild_joker,
+                }
+            disc_norm = discard_card.strip().upper()
+            if disc_norm not in hand:
+                raise InvalidCardActionError(f"Discard card '{disc_norm}' is not in your hand.")
+            hand.remove(disc_norm)
+
+        validation = RummyValidatorService.validate_declaration(hand, game.wild_joker, groups=groups)
+        classified = validation.get('groups', [])
+        pure_count = sum(1 for g in classified if g.get('type') == 'PURE_SEQUENCE')
+        seq_count = sum(1 for g in classified if g.get('type') in ('PURE_SEQUENCE', 'IMPURE_SEQUENCE'))
+        set_count = sum(1 for g in classified if g.get('type') == 'SET')
+        return {
+            **validation,
+            'card_count': len(hand),
+            'pure_sequences': pure_count,
+            'total_sequences': seq_count,
+            'sets': set_count,
+            'wild_joker': game.wild_joker,
+        }
+
+    @classmethod
     @transaction.atomic
     def drop_game(cls, user, game_id, auto: bool = False) -> dict:
         game = RummyGameRepository.get_session(game_id, lock=True)
@@ -483,10 +527,15 @@ class RummyGameService:
             'open_top': game.open_pile[-1] if game.open_pile else None,
             'closed_count': len(game.deck_cards),
             'current_turn': game.current_turn_id,
+            'current_turn_username': game.current_turn.username if game.current_turn else None,
             'remaining_seconds': remaining_seconds,
+            'min_players': max(2, game.room.min_players),
+            'max_players': game.room.max_players,
             'my_cards': my_player.cards if my_player else [],
+            'my_has_drawn': my_player.has_drawn if my_player else False,
             'my_score': my_player.score if my_player else 0,
             'my_status': my_player.status if my_player else None,
+            'result': game.result_payload if game.status == RummyGameSession.Status.COMPLETED else None,
             'players': [
                 {
                     'user_id': p.user_id,
@@ -543,22 +592,37 @@ class RummyGameService:
             if result and result.get('all_bots_lost'):
                 raise InvalidGameStateError("All bots lost in previous game. Cannot continue with single human player.")
         
-        # Create new waiting session
-        session = RummyGameSession.objects.create(room=room, status=RummyGameSession.Status.WAITING)
-        
-        # Get previous game players to rejoin
+        # Create new waiting session only when at least 2 active players remain
+        required_players = max(2, int(room.min_players or 2))
+        rejoinable = []
         if last_game:
             prev_players = RummyGameRepository.get_players(last_game)
-            for pg in prev_players:
-                if pg.status != RummyPlayerGame.Status.WAITING:  # Only rejoin active players
-                    RummyPlayerGame.objects.create(
-                        user=pg.user,
-                        game=session,
-                        seat_index=pg.seat_index,
-                        bet_amount=pg.bet_amount,
-                        status=RummyPlayerGame.Status.WAITING,
-                    )
-                    session.pot_amount += pg.bet_amount
+            rejoinable = [
+                pg for pg in prev_players
+                if pg.status not in (
+                    RummyPlayerGame.Status.WAITING,
+                    RummyPlayerGame.Status.DROPPED,
+                    RummyPlayerGame.Status.AUTO_DROPPED,
+                )
+            ]
+        if last_game and len(rejoinable) < required_players:
+            raise InvalidGameStateError(
+                f"Match ended: only {len(rejoinable)} active player(s) remain. "
+                f"At least {required_players} players are required for the next round."
+            )
+
+        session = RummyGameSession.objects.create(room=room, status=RummyGameSession.Status.WAITING)
+
+        for pg in rejoinable:
+            RummyPlayerGame.objects.create(
+                user=pg.user,
+                game=session,
+                seat_index=pg.seat_index,
+                bet_amount=pg.bet_amount,
+                status=RummyPlayerGame.Status.WAITING,
+            )
+            session.pot_amount += pg.bet_amount
+        if rejoinable:
             session.save(update_fields=['pot_amount', 'updated_at'])
         
         return {
