@@ -173,3 +173,96 @@ class RummySettlementService:
 
         return result_payload
 
+    @classmethod
+    @transaction.atomic
+    def settle_split(
+        cls,
+        game_id,
+        participant_user,
+        *,
+        total_pot: Decimal,
+        commission: Decimal,
+        payout_amount: Decimal,
+    ) -> dict:
+        """
+        Settle a 101-Pool 2-survivor split atomically: credit the human
+        participant's split share, lock ``is_settled``, and record completion.
+        """
+        game = (
+            RummyGameSession.objects
+            .select_for_update()
+            .select_related('room')
+            .get(id=game_id)
+        )
+
+        if game.is_settled:
+            return game.result_payload
+
+        RummyTimerService.stop_timer(str(game.id))
+
+        now = timezone.now()
+        payout = Decimal(str(payout_amount)).quantize(Decimal('0.01'))
+        pot = Decimal(str(total_pot)).quantize(Decimal('0.01'))
+        comm = Decimal(str(commission)).quantize(Decimal('0.01'))
+
+        if payout > Decimal('0.00') and participant_user is not None:
+            wallet, _tx = RummyWalletRepository.credit_prize(
+                user=participant_user,
+                amount=payout,
+                game_id=str(game.id),
+                description=f"Rummy 101 Pool split share in {game.room.room_name} (Game {game.id})",
+            )
+            RummyWebSocketService.send_to_user(
+                participant_user.id,
+                WS_EVENT_WALLET_UPDATED,
+                {
+                    'user_id': participant_user.id,
+                    'available_coins': str(wallet.available_coins),
+                    'locked_coins': str(wallet.locked_coins),
+                    'change': f"+{payout}",
+                    'reason': 'RUMMY_SPLIT_WIN',
+                    'game_id': str(game.id),
+                },
+            )
+
+        RummyPlayerGame.objects.filter(game=game, user=participant_user).update(
+            status=RummyPlayerGame.Status.WON,
+            is_winner=True,
+        )
+
+        result_payload = {
+            'winner_id': participant_user.id if participant_user else None,
+            'winner_username': participant_user.username if participant_user else None,
+            'winning_amount': str(payout),
+            'pot_amount': str(pot),
+            'commission_amount': str(comm),
+            'split': True,
+            'game_id': str(game.id),
+            'declared_at': now.isoformat(),
+        }
+
+        game.pot_amount = pot
+        game.winner = participant_user
+        game.status = RummyGameSession.Status.COMPLETED
+        game.current_turn = None
+        game.commission_amount = comm
+        game.winning_amount = payout
+        game.declared_at = game.declared_at or now
+        game.ended_at = now
+        game.is_settled = True
+        game.result_payload = result_payload
+        game.save(update_fields=[
+            'pot_amount', 'winner', 'status', 'current_turn', 'commission_amount',
+            'winning_amount', 'declared_at', 'ended_at', 'is_settled', 'result_payload', 'updated_at'
+        ])
+
+        room = RummyRoom.objects.select_for_update().get(id=game.room_id)
+        room.status = RummyRoom.Status.OPEN
+        room.save(update_fields=['status', 'updated_at'])
+
+        RummyWebSocketService.broadcast_game(str(game.id), WS_EVENT_GAME_COMPLETED, result_payload)
+        RummyWebSocketService.broadcast_room(str(game.room_id), WS_EVENT_GAME_COMPLETED, result_payload)
+
+        return result_payload
+
+

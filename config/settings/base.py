@@ -83,11 +83,7 @@ LOCAL_APPS = [
     'apps.games.teenpatti',
     'apps.games.rummy',
     'apps.matches',
-    # External Live Sports APIs (Cricket enabled via Sportradar; Football/Tennis remain disabled):
-    'apps.cricket',
     'apps.sports',
-    # 'apps.football',
-    # 'apps.tennis',
     'apps.notifications',
 ]
 
@@ -374,42 +370,35 @@ LOGGING = {
             'level': os.getenv('GAME_PATTERN_LOG_LEVEL', 'INFO'),
             'propagate': False,
         },
+        'apps.sports': {
+            'handlers': ['game_pattern_console'],
+            'level': os.getenv('SPORTS_LOG_LEVEL', 'INFO'),
+            'propagate': False,
+        },
     },
 }
 
-# Cricket Data API (Sportradar Cricket v2)
-CRICKET_DATA_API_TOKEN = os.getenv('CRICKET_DATA_API_TOKEN', '').strip()
-CRICKET_DATA_API_BASE_URL = (
-    os.getenv('CRICKET_DATA_API_BASE_URL', 'https://api.sportradar.com/cricket-t2/en').strip().rstrip('/')
+# Betfair Vendor Sports API (Cricket, Soccer/Football, Tennis markets/odds/results)
+BETFAIR_VENDOR_API_BASE_URL = (
+    os.getenv('BETFAIR_VENDOR_API_BASE_URL', 'https://vendorapi.tresting.com/v3').strip().rstrip('/')
 )
-CRICKET_DATA_CACHE_SECONDS = max(15, int(os.getenv('CRICKET_DATA_CACHE_SECONDS', '45')))
+BETFAIR_VENDOR_API_TOKEN = os.getenv('BETFAIR_VENDOR_API_TOKEN', '').strip()
+BETFAIR_VENDOR_TIMEOUT_SECONDS = max(3, int(os.getenv('BETFAIR_VENDOR_TIMEOUT_SECONDS', '10')))
+BETFAIR_VENDOR_CACHE_SECONDS = max(10, int(os.getenv('BETFAIR_VENDOR_CACHE_SECONDS', '60')))
+BETFAIR_VENDOR_ODDS_CACHE_SECONDS = max(2, int(os.getenv('BETFAIR_VENDOR_ODDS_CACHE_SECONDS', '10')))
 
-# Sportradar Audio-Visual (AV) Streaming & Player SDK Configuration
-SPORTRADAR_ENABLED = os.getenv('SPORTRADAR_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
-SPORTRADAR_AV_API_BASE_URL = os.getenv('SPORTRADAR_AV_API_BASE_URL', '').strip().rstrip('/')
-SPORTRADAR_AV_API_TOKEN = os.getenv('SPORTRADAR_AV_API_TOKEN', '').strip()
-SPORTRADAR_PLAYER_LICENSE_KEY = os.getenv('SPORTRADAR_PLAYER_LICENSE_KEY', '').strip()
-SPORTRADAR_AV_STREAM_PATH_TEMPLATE = os.getenv('SPORTRADAR_AV_STREAM_PATH_TEMPLATE', '').strip()
-SPORTRADAR_API_TIMEOUT_SECONDS = max(3, int(os.getenv('SPORTRADAR_API_TIMEOUT_SECONDS', '10')))
-SPORTRADAR_ALLOWED_STREAM_DOMAINS = tuple(
+# Authorized Live Video Streaming Provider (Kept strictly separate from Betfair odds API)
+LIVE_STREAMING_ENABLED = os.getenv('LIVE_STREAMING_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+LIVE_STREAMING_EMBED_URL_TEMPLATE = os.getenv('LIVE_STREAMING_EMBED_URL_TEMPLATE', '').strip()
+LIVE_STREAMING_API_BASE_URL = os.getenv('LIVE_STREAMING_API_BASE_URL', '').strip().rstrip('/')
+LIVE_STREAMING_API_TOKEN = os.getenv('LIVE_STREAMING_API_TOKEN', '').strip()
+LIVE_STREAMING_STREAM_PATH_TEMPLATE = os.getenv('LIVE_STREAMING_STREAM_PATH_TEMPLATE', '').strip()
+LIVE_STREAMING_API_TIMEOUT_SECONDS = max(3, int(os.getenv('LIVE_STREAMING_API_TIMEOUT_SECONDS', '10')))
+LIVE_STREAMING_ALLOWED_DOMAINS = tuple(
     d.strip().lower()
-    for d in os.getenv('SPORTRADAR_ALLOWED_STREAM_DOMAINS', 'sportradar.com,sportradar.ag').split(',')
+    for d in os.getenv('LIVE_STREAMING_ALLOWED_DOMAINS', '').split(',')
     if d.strip()
 )
-#
-# # Football Data API (API-Football / API-Sports v3)
-# FOOTBALL_DATA_API_TOKEN = os.getenv('FOOTBALL_DATA_API_TOKEN', '').strip()
-# FOOTBALL_DATA_API_BASE_URL = (
-#     os.getenv('FOOTBALL_DATA_API_BASE_URL', 'https://v3.football.api-sports.io').strip().rstrip('/')
-# )
-# FOOTBALL_DATA_CACHE_SECONDS = max(15, int(os.getenv('FOOTBALL_DATA_CACHE_SECONDS', '45')))
-#
-# # Tennis Data API (Live Tennis API v1)
-# TENNIS_DATA_API_TOKEN = os.getenv('TENNIS_DATA_API_TOKEN', '').strip()
-# TENNIS_DATA_API_BASE_URL = (
-#     os.getenv('TENNIS_DATA_API_BASE_URL', 'https://api.livetennisapi.com/api/public/v1').strip().rstrip('/')
-# )
-# TENNIS_DATA_CACHE_SECONDS = max(15, int(os.getenv('TENNIS_DATA_CACHE_SECONDS', '30')))
 
 
 

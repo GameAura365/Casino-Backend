@@ -5,6 +5,12 @@ Safe defaults: debug pages and open CORS are opt-in via environment variables
 so that accidentally running this module in production cannot expose them.
 """
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Reload .env with override=True in local development so Django StatReloader child
+# processes pick up .env edits instead of inheriting stale parent os.environ values.
+load_dotenv(Path(__file__).resolve().parent.parent.parent / '.env', override=True)
 
 from .base import *
 

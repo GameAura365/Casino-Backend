@@ -66,17 +66,40 @@ def _resolve_table_room() -> RummyRoom:
     return room
 
 
+def _effective_table_pot_and_prize(game: RummyGameSession, players) -> tuple[Decimal, Decimal, Decimal]:
+    """Return ``(effective_pot, commission_amount, prize_pool)`` for the table."""
+    total_seats = (
+        max(1, game.room.max_players or 6)
+        if len(players) == 1 and game.room.room_name == TABLE_ROOM_NAME
+        else max(len(players), 1)
+    )
+    if len(players) == 1 and game.room.room_name == TABLE_ROOM_NAME and not game.is_settled:
+        stake = players[0].bet_amount or Decimal('0.00')
+        effective_pot = (stake * Decimal(str(total_seats))).quantize(Decimal('0.01'))
+    else:
+        effective_pot = Decimal(str(game.pot_amount or '0.00')).quantize(Decimal('0.01'))
+
+    commission_rate = Decimal(str(game.room.commission_rate or '0.1000'))
+    commission = (effective_pot * commission_rate).quantize(Decimal('0.01'))
+    prize_pool = (effective_pot - commission).quantize(Decimal('0.01'))
+    return effective_pot, commission, prize_pool
+
+
 def _table_payload(game: RummyGameSession, players) -> dict:
     humans = [p for p in players if not getattr(p.user, 'is_bot', False)]
     # Never run a 1-player room: a single seated human plays with bot opponents
     # (at least 1 active bot, filling remaining seats up to max_players).
     bot_seats_count = max(1, (game.room.max_players or 6) - len(players)) if len(players) == 1 else 0
     total_seated = len(players) + bot_seats_count
+    effective_pot, _, prize_pool = _effective_table_pot_and_prize(game, players)
     return {
         'game_id': str(game.id),
         'room_id': str(game.room_id),
         'status': game.status,
         'pot_amount': str(game.pot_amount),
+        'effective_pot_amount': str(effective_pot),
+        'prize_pool': str(prize_pool),
+        'commission_rate': str(game.room.commission_rate),
         'players_count': total_seated if len(players) >= 1 else 0,
         'human_count': len(humans),
         'bots_count': bot_seats_count,
@@ -169,10 +192,26 @@ def _validate_declaration_payload(request, game):
 
 
 def _settle_declaration(game: RummyGameSession, user, validation) -> dict:
-    player = RummyGameRepository.get_player(game, user)
+    players = RummyGameRepository.get_players(game)
+    player = next((p for p in players if p.user_id == user.id), None)
     if player is not None:
         player.status = RummyPlayerGame.Status.DECLARED
         player.save(update_fields=['status'])
+
+    # In a solo-vs-bots table (`Rummy Public Table` with 1 human + simulated bot
+    # seats), include the matched bot stakes in the table pot before settling so
+    # winning pays the full 6-seat table prize pool minus commission rather than
+    # paying less than the player's own entry stake.
+    if (
+        not game.is_settled
+        and len(players) == 1
+        and game.room.room_name == TABLE_ROOM_NAME
+    ):
+        effective_pot, _, _ = _effective_table_pot_and_prize(game, players)
+        if effective_pot > game.pot_amount:
+            game.pot_amount = effective_pot
+            game.save(update_fields=['pot_amount', 'updated_at'])
+
     return RummySettlementService.settle_game(game.id, user)
 
 
@@ -230,6 +269,23 @@ class RummyTableBuyInView(RummyBaseAPIView):
                 'success': False,
                 'message': f"Bet amount must be between {room.min_bet} and {room.max_bet} coins.",
             }, status=status.HTTP_400_BAD_REQUEST)
+
+        previous_game_id = str(request.data.get('previous_game_id') or '').strip()
+        if previous_game_id:
+            prev_seat = (
+                RummyPlayerGame.objects
+                .select_related('game', 'game__room')
+                .filter(
+                    user=req_user,
+                    game_id=previous_game_id,
+                    game__room=room,
+                    game__is_settled=False,
+                    game__status=RummyGameSession.Status.WAITING,
+                )
+                .first()
+            )
+            if prev_seat is not None and RummyPlayerGame.objects.filter(game_id=previous_game_id).count() == 1:
+                RummySettlementService.settle_game(prev_seat.game_id, None)
 
         # Idempotent resume: a retried buy-in must not debit the same user twice.
         existing = (
@@ -420,7 +476,7 @@ class RummyTableActionView(RummyBaseAPIView):
       coins move.
     """
 
-    ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop', 'forfeit'}
+    ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop', 'forfeit', 'split'}
 
     def post(self, request):
         action = str(request.data.get('action') or '').strip().lower()
@@ -493,6 +549,41 @@ class RummyTableActionView(RummyBaseAPIView):
                     'winning_amount': result.get('winning_amount'),
                     'pot_amount': result.get('pot_amount'),
                     'groups': validation['groups'],
+                    'wallet_balance': float(wallet.available_coins),
+                },
+            }, status=status.HTTP_200_OK)
+
+        if action == 'split':
+            if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
+                return Response(
+                    {'success': False, 'message': 'This Rummy round has already been settled.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            players = RummyGameRepository.get_players(game)
+            if game.room.room_name != TABLE_ROOM_NAME or len(players) != 1:
+                return Response(
+                    {'success': False, 'message': 'Split settlement is only available on a 101 Pool solo-vs-bots table.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            effective_pot, commission, prize_pool = _effective_table_pot_and_prize(game, players)
+            split_share = (prize_pool / Decimal('2')).quantize(Decimal('0.01'))
+            result = RummySettlementService.settle_split(
+                game.id,
+                request.user,
+                total_pot=effective_pot,
+                commission=commission,
+                payout_amount=split_share,
+            )
+            wallet = WalletService.get_or_create_wallet(request.user)
+            return Response({
+                'success': True,
+                'data': {
+                    'game_id': str(game.id),
+                    'round_id': round_id or str(game.id),
+                    'action': 'split',
+                    'split': True,
+                    'winning_amount': result.get('winning_amount'),
+                    'pot_amount': result.get('pot_amount'),
                     'wallet_balance': float(wallet.available_coins),
                 },
             }, status=status.HTTP_200_OK)

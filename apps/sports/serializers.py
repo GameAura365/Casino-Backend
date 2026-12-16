@@ -1,7 +1,7 @@
-"""Serializers for Sportradar Sports Events and Streaming Session responses."""
+"""Serializers for Sports Events and Live Streaming Session responses."""
 from rest_framework import serializers
 
-from apps.sports.models import SportsEvent, StreamingSession
+from apps.sports.models import SportsBet, SportsEvent, StreamingSession
 
 
 class SportsEventSerializer(serializers.ModelSerializer):
@@ -46,5 +46,54 @@ class StreamingSessionSerializer(serializers.ModelSerializer):
             'streamType',
             'expiresAt',
             'createdAt',
+        ]
+
+
+class SportsBetSerializer(serializers.ModelSerializer):
+    eventId = serializers.CharField(source='event_id')
+    eventName = serializers.CharField(source='event_name')
+    competitionName = serializers.CharField(source='competition_name')
+    marketId = serializers.CharField(source='market_id')
+    marketName = serializers.CharField(source='market_name')
+    marketType = serializers.CharField(source='market_type')
+    selectionId = serializers.CharField(source='selection_id')
+    runnerName = serializers.CharField(source='runner_name')
+    betSide = serializers.CharField(source='bet_side')
+    odds = serializers.FloatField()
+    lineValue = serializers.FloatField(source='line_value', allow_null=True)
+    stake = serializers.FloatField()
+    riskAmount = serializers.FloatField(source='risk_amount')
+    potentialProfit = serializers.FloatField(source='potential_profit')
+    payoutAmount = serializers.FloatField(source='payout_amount')
+    winnerSelectionId = serializers.CharField(source='winner_selection_id')
+    resultSummary = serializers.CharField(source='result_summary')
+    placedAt = serializers.DateTimeField(source='placed_at')
+    settledAt = serializers.DateTimeField(source='settled_at', allow_null=True)
+
+    class Meta:
+        model = SportsBet
+        fields = [
+            'id',
+            'sport',
+            'eventId',
+            'eventName',
+            'competitionName',
+            'marketId',
+            'marketName',
+            'marketType',
+            'selectionId',
+            'runnerName',
+            'betSide',
+            'odds',
+            'lineValue',
+            'stake',
+            'riskAmount',
+            'potentialProfit',
+            'payoutAmount',
+            'status',
+            'winnerSelectionId',
+            'resultSummary',
+            'placedAt',
+            'settledAt',
         ]
 

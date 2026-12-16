@@ -232,9 +232,9 @@ class RummyEndToEndTests(TestCase):
         )
         self.assertEqual(valid.status_code, 200)
         self.assertTrue(valid.data['data']['valid'])
-        # 100 stake pot minus 10% commission = 90 payout.
-        self.assertEqual(Decimal(str(valid.data['data']['winning_amount'])), Decimal('90.00'))
-        self.assertEqual(Decimal(str(valid.data['data']['wallet_balance'])), Decimal('990.00'))
+        # 6-seat solo-vs-bots table: 6 x 100 stake = 600 pot minus 10% commission = 540 payout.
+        self.assertEqual(Decimal(str(valid.data['data']['winning_amount'])), Decimal('540.00'))
+        self.assertEqual(Decimal(str(valid.data['data']['wallet_balance'])), Decimal('1440.00'))
 
         # settle-win can only confirm the server-validated result, never invent one.
         no_game = self.c1.post(
@@ -251,7 +251,7 @@ class RummyEndToEndTests(TestCase):
         )
         self.assertEqual(settle.status_code, 200)
         self.assertTrue(settle.data['data']['already_settled'])
-        self.assertEqual(Decimal(str(settle.data['data']['wallet_balance'])), Decimal('990.00'))
+        self.assertEqual(Decimal(str(settle.data['data']['wallet_balance'])), Decimal('1440.00'))
 
     def test_settle_win_validates_the_hand_before_paying(self):
         r1 = self.c1.post(
@@ -407,4 +407,39 @@ class RummyEndToEndTests(TestCase):
         self.assertEqual(drop.status_code, 200)
         self.assertTrue(drop.data['data']['settled'])
         self.assertTrue(RummyGameSession.objects.get(id=game_id).is_settled)
+
+    def test_solo_pool_split_credits_half_prize_pool_once(self):
+        join = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '50', 'round_id': 'RUMMY-SPLIT-1'},
+            format='json',
+        )
+        self.assertEqual(join.status_code, 200)
+        game_id = join.data['data']['game_id']
+        self.assertEqual(Decimal(str(join.data['data']['prize_pool'])), Decimal('270.00'))
+        self.assertEqual(Decimal(str(join.data['data']['wallet_balance'])), Decimal('950.00'))
+
+        split_resp = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': game_id, 'action': 'split'},
+            format='json',
+        )
+        self.assertEqual(split_resp.status_code, 200)
+        # Half of 6-seat prize pool (270 / 2 = 135.00) credited to wallet: 950 + 135 = 1085.00.
+        self.assertEqual(Decimal(str(split_resp.data['data']['winning_amount'])), Decimal('135.00'))
+        self.assertEqual(Decimal(str(split_resp.data['data']['wallet_balance'])), Decimal('1085.00'))
+
+        wallet = WalletService.get_or_create_wallet(self.p1)
+        self.assertEqual(wallet.available_coins, Decimal('1085.00'))
+
+        # Replay split on the same settled game is blocked with 409 Conflict.
+        replay = self.c1.post(
+            '/api/rummy/table/action/',
+            {'game_id': game_id, 'action': 'split'},
+            format='json',
+        )
+        self.assertEqual(replay.status_code, 409)
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.available_coins, Decimal('1085.00'))
+
 

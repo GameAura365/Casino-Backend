@@ -1,4 +1,4 @@
-"""Database models for Sportradar sports events and non-secret streaming session audit."""
+"""Database models for live sports events and non-secret streaming session audit."""
 from django.conf import settings
 from django.db import models
 
@@ -46,7 +46,7 @@ class SportsEvent(models.Model):
 
 class StreamingSession(models.Model):
     """
-    Tracks authorized Sportradar streaming session metadata without storing
+    Tracks authorized live streaming session metadata without storing
     sensitive stream tokens or temporary signed playback URLs permanently.
     """
 
@@ -96,4 +96,76 @@ class StreamingSession(models.Model):
 
     def __str__(self) -> str:
         return f"{self.event.external_event_id} -> {self.stream_status} ({self.stream_type})"
+
+
+class SportsBet(models.Model):
+    """
+    Player sports bet placed on Betfair Vendor Sports markets
+    (Match Odds, Bookmaker, and Cricket Fancy / Session lines).
+    Debits risk_amount atomically from available_coins on placement and
+    credits payout_amount on WIN or VOID settlement via WalletService.
+    """
+
+    class MarketType(models.TextChoices):
+        MATCH_ODDS = 'MATCH_ODDS', 'Match Odds'
+        BOOKMAKER = 'BOOKMAKER', 'Bookmaker'
+        FANCY = 'FANCY', 'Fancy / Session'
+
+    class BetSide(models.TextChoices):
+        BACK = 'BACK', 'Back / Yes'
+        LAY = 'LAY', 'Lay / No'
+
+    class BetStatus(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        WON = 'WON', 'Won'
+        LOST = 'LOST', 'Lost'
+        VOID = 'VOID', 'Void / Refunded'
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='sports_bets',
+    )
+    sport = models.CharField(max_length=24, choices=SportsEvent.SportType.choices, db_index=True)
+    event_id = models.CharField(max_length=128, db_index=True)
+    event_name = models.CharField(max_length=255)
+    competition_name = models.CharField(max_length=200, blank=True, default='')
+    market_id = models.CharField(max_length=128, db_index=True)
+    market_name = models.CharField(max_length=180)
+    market_type = models.CharField(
+        max_length=20,
+        choices=MarketType.choices,
+        default=MarketType.MATCH_ODDS,
+        db_index=True,
+    )
+    selection_id = models.CharField(max_length=128, db_index=True)
+    runner_name = models.CharField(max_length=200)
+    bet_side = models.CharField(max_length=8, choices=BetSide.choices, default=BetSide.BACK)
+    odds = models.DecimalField(max_digits=10, decimal_places=2)
+    line_value = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    stake = models.DecimalField(max_digits=15, decimal_places=2)
+    risk_amount = models.DecimalField(max_digits=15, decimal_places=2)
+    potential_profit = models.DecimalField(max_digits=15, decimal_places=2)
+    payout_amount = models.DecimalField(max_digits=15, decimal_places=2, default=0)
+    status = models.CharField(
+        max_length=16,
+        choices=BetStatus.choices,
+        default=BetStatus.PENDING,
+        db_index=True,
+    )
+    winner_selection_id = models.CharField(max_length=128, blank=True, default='')
+    result_summary = models.CharField(max_length=255, blank=True, default='')
+    placed_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    settled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-placed_at']
+        indexes = [
+            models.Index(fields=['user', 'status', '-placed_at']),
+            models.Index(fields=['market_id', 'status']),
+            models.Index(fields=['event_id', 'status']),
+        ]
+
+    def __str__(self) -> str:
+        return f"Bet#{self.id} {self.user.username} {self.bet_side} {self.runner_name} @ {self.odds} ({self.status})"
 
