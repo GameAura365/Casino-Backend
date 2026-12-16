@@ -118,6 +118,14 @@ class CricketVendorService:
                 }
             )
 
+        enriched.sort(
+            key=lambda m: (
+                0 if m['status'] == 'live' else 1,
+                0 if (' v ' in m.get('name', '').lower() or ' vs ' in m.get('name', '').lower()) else 1,
+                -(m.get('marketCount') or 0),
+            )
+        )
+
         return {
             'sport': 'cricket',
             'sportId': sport_entry['sportId'],

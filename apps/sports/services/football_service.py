@@ -65,6 +65,7 @@ class FootballVendorService:
             sport_entry['sportId'],
             competition_id=competition_id,
             tournament_filter=tournament,
+            max_series=15,
             refresh=refresh,
         )
 
@@ -82,6 +83,15 @@ class FootballVendorService:
                     'status': st,
                 }
             )
+
+        matches.sort(
+            key=lambda m: (
+                0 if (' v ' in m.get('name', '').lower() or ' vs ' in m.get('name', '').lower()) else 1,
+                0 if str(m.get('openDate') or '').startswith('2026') or str(m.get('openDate') or '').startswith('2027') else 1,
+                0 if m['status'] == 'live' else 1,
+                -(m.get('marketCount') or 0),
+            )
+        )
 
         return {
             'sport': 'football',

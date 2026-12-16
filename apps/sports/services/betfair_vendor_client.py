@@ -15,6 +15,7 @@ Zero sample IDs are hardcoded for production requests. Credentials/tokens (if su
 by the provider) come exclusively from environment variables and are never logged.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import logging
 import re
@@ -239,7 +240,10 @@ class BetfairVendorClient:
         clean_ep = endpoint.lstrip('/')
         query = urlencode({k: v for k, v in (params or {}).items() if v is not None and v != ''})
         url = f"{cfg['base_url']}/{clean_ep}{f'?{query}' if query else ''}"
-        cache_key = f"{cls.CACHE_PREFIX}:{clean_ep}:{query or 'default'}"
+        raw_suffix = query or 'default'
+        if len(raw_suffix) > 120:
+            raw_suffix = hashlib.md5(raw_suffix.encode('utf-8')).hexdigest()
+        cache_key = f"{cls.CACHE_PREFIX}:{clean_ep}:{raw_suffix}"
 
         ttl = cfg['cache_seconds'] if cache_ttl is None else cache_ttl
         if not refresh and ttl > 0:
@@ -454,18 +458,30 @@ class BetfairVendorClient:
         market_ids: Sequence[str],
         refresh: bool = False,
     ) -> List[Dict[str, Any]]:
-        """5. GET /betfairOdds?marketIds=... -> back & lay odds."""
+        """5. GET /betfairOdds?marketIds=... -> back & lay odds (chunked by max 10 IDs per vendor limit)."""
         clean_ids = [validate_vendor_id(mid, 'marketId') for mid in market_ids if str(mid or '').strip()]
         if not clean_ids:
             return []
         ttl = cls.get_config()['odds_cache_seconds']
-        raw = cls._request_json(
-            'betfairOdds',
-            {'marketIds': ','.join(clean_ids[:25])},
-            cache_ttl=ttl,
-            refresh=refresh,
-        )
-        return [normalize_odds_item(item) for item in cls._extract_list(raw) if item.get('marketId')]
+        chunks = [clean_ids[i:i + 10] for i in range(0, min(len(clean_ids), 30), 10)]
+
+        def _fetch_chunk(chunk: List[str]) -> List[Dict[str, Any]]:
+            raw = cls._request_json(
+                'betfairOdds',
+                {'marketIds': ','.join(chunk)},
+                cache_ttl=ttl,
+                refresh=refresh,
+            )
+            return [normalize_odds_item(item) for item in cls._extract_list(raw) if item.get('marketId')]
+
+        if len(chunks) == 1:
+            return _fetch_chunk(chunks[0])
+
+        merged: List[Dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+            for res in pool.map(_fetch_chunk, chunks):
+                merged.extend(res)
+        return merged
 
     @classmethod
     def get_bookmaker_fancy(cls, event_id: str, refresh: bool = False) -> Dict[str, List[Dict[str, Any]]]:
@@ -486,28 +502,30 @@ class BetfairVendorClient:
         market_ids: Sequence[str],
         refresh: bool = False,
     ) -> List[Dict[str, Any]]:
-        """7. GET /betfairResults?marketIds=... -> settled market winners."""
+        """7. GET /betfairResults?marketIds=... -> settled market winners (chunked by max 10 IDs)."""
         clean_ids = [validate_vendor_id(mid, 'marketId') for mid in market_ids if str(mid or '').strip()]
         if not clean_ids:
             return []
-        raw = cls._request_json(
-            'betfairResults',
-            {'marketIds': ','.join(clean_ids[:25])},
-            refresh=refresh,
-        )
+        chunks = [clean_ids[i:i + 10] for i in range(0, min(len(clean_ids), 30), 10)]
         results = []
-        for entry in cls._extract_list(raw):
-            results.append(
-                {
-                    'marketId': str(entry.get('marketId') or '').strip(),
-                    'eventId': str(entry.get('eventId') or '').strip(),
-                    'marketType': str(entry.get('marketType') or '').strip(),
-                    'winnerSelectionId': entry.get('winnerSelectionId'),
-                    'status': bool(entry.get('status', False)),
-                    'isRefund': bool(entry.get('isRefund', False)),
-                    'sport': str(entry.get('sport') or '').strip(),
-                }
+        for chunk in chunks:
+            raw = cls._request_json(
+                'betfairResults',
+                {'marketIds': ','.join(chunk)},
+                refresh=refresh,
             )
+            for entry in cls._extract_list(raw):
+                results.append(
+                    {
+                        'marketId': str(entry.get('marketId') or '').strip(),
+                        'eventId': str(entry.get('eventId') or '').strip(),
+                        'marketType': str(entry.get('marketType') or '').strip(),
+                        'winnerSelectionId': entry.get('winnerSelectionId'),
+                        'status': bool(entry.get('status', False)),
+                        'isRefund': bool(entry.get('isRefund', False)),
+                        'sport': str(entry.get('sport') or '').strip(),
+                    }
+                )
         return results
 
     @classmethod
