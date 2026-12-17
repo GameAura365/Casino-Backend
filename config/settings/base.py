@@ -29,9 +29,18 @@ DEBUG = False
 
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost,testserver').split(',')
+    for host in os.getenv(
+        'ALLOWED_HOSTS',
+        '127.0.0.1,localhost,testserver,casino-backend-production-8058df32.up.railway.app'
+    ).split(',')
     if host.strip()
 ]
+
+# The deployed Railway backend host must be accepted even when ALLOWED_HOSTS is
+# overridden by the platform environment.
+RAILWAY_BACKEND_HOST = 'casino-backend-production-8058df32.up.railway.app'
+if RAILWAY_BACKEND_HOST not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RAILWAY_BACKEND_HOST)
 
 # Application definition
 DJANGO_APPS = [
@@ -291,6 +300,11 @@ CORS_ALLOWED_ORIGINS = [
     ).split(',')
     if origin.strip()
 ]
+# The Railway deployment origin is permitted as well, even when the platform
+# overrides CORS_ALLOWED_ORIGINS via the environment.
+_RAILWAY_BACKEND_ORIGIN = f'https://{RAILWAY_BACKEND_HOST}'
+if _RAILWAY_BACKEND_ORIGIN not in CORS_ALLOWED_ORIGINS:
+    CORS_ALLOWED_ORIGINS.append(_RAILWAY_BACKEND_ORIGIN)
 
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^http://localhost:\d+$",
