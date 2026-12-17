@@ -307,10 +307,29 @@ if _RAILWAY_BACKEND_ORIGIN not in CORS_ALLOWED_ORIGINS:
     CORS_ALLOWED_ORIGINS.append(_RAILWAY_BACKEND_ORIGIN)
 
 CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^https://.*\.up\.railway\.app$",
+    r"^https://.*\.vercel\.app$",
+    r"^https://.*\.netlify\.app$",
     r"^http://localhost:\d+$",
     r"^http://127\.0\.0\.1:\d+$",
 ]
 CORS_ALLOW_CREDENTIALS = True
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
+    if origin.strip()
+]
+for _trusted_origin in (
+    _RAILWAY_BACKEND_ORIGIN,
+    'https://*.up.railway.app',
+    'https://*.vercel.app',
+    'https://*.netlify.app',
+    'http://localhost:*',
+    'http://127.0.0.1:*',
+):
+    if _trusted_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_trusted_origin)
 
 # Redis / Channel Layer
 REDIS_HOST = os.getenv('REDIS_HOST', '127.0.0.1')
