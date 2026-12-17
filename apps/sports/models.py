@@ -100,7 +100,7 @@ class StreamingSession(models.Model):
 
 class SportsBet(models.Model):
     """
-    Player sports bet placed on Betfair Vendor Sports markets
+    Player sports bet placed on internal / licensed sportsbook markets
     (Match Odds, Bookmaker, and Cricket Fancy / Session lines).
     Debits risk_amount atomically from available_coins on placement and
     credits payout_amount on WIN or VOID settlement via WalletService.

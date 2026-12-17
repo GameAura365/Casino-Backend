@@ -378,25 +378,34 @@ LOGGING = {
     },
 }
 
-# Betfair Vendor Sports API (Cricket, Soccer/Football, Tennis markets/odds/results)
-BETFAIR_VENDOR_API_BASE_URL = (
-    os.getenv('BETFAIR_VENDOR_API_BASE_URL', 'https://vendorapi.tresting.com/v3').strip().rstrip('/')
-)
-BETFAIR_VENDOR_API_TOKEN = os.getenv('BETFAIR_VENDOR_API_TOKEN', '').strip()
-BETFAIR_VENDOR_TIMEOUT_SECONDS = max(3, int(os.getenv('BETFAIR_VENDOR_TIMEOUT_SECONDS', '10')))
-BETFAIR_VENDOR_CACHE_SECONDS = max(10, int(os.getenv('BETFAIR_VENDOR_CACHE_SECONDS', '60')))
-BETFAIR_VENDOR_ODDS_CACHE_SECONDS = max(2, int(os.getenv('BETFAIR_VENDOR_ODDS_CACHE_SECONDS', '10')))
+# Cricket Database REST API (https://cricketdatabase.com/ - Cricket only)
+CRICKET_DATABASE_API_BASE_URL = os.getenv(
+    'CRICKET_DATABASE_API_BASE_URL',
+    'https://api.cricketdatabase.com/v1',
+).strip().rstrip('/')
+CRICKET_DATABASE_API_KEY = os.getenv('CRICKET_DATABASE_API_KEY', '').strip()
+CRICKET_DATABASE_TIMEOUT_SECONDS = max(3, int(os.getenv('CRICKET_DATABASE_TIMEOUT_SECONDS', '10')))
+CRICKET_DATABASE_CACHE_SECONDS = max(30, int(os.getenv('CRICKET_DATABASE_CACHE_SECONDS', '180')))
 
-# Authorized Live Video Streaming Provider (Kept strictly separate from Betfair odds API)
-LIVE_STREAMING_ENABLED = os.getenv('LIVE_STREAMING_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
-LIVE_STREAMING_EMBED_URL_TEMPLATE = os.getenv('LIVE_STREAMING_EMBED_URL_TEMPLATE', '').strip()
-LIVE_STREAMING_API_BASE_URL = os.getenv('LIVE_STREAMING_API_BASE_URL', '').strip().rstrip('/')
-LIVE_STREAMING_API_TOKEN = os.getenv('LIVE_STREAMING_API_TOKEN', '').strip()
-LIVE_STREAMING_STREAM_PATH_TEMPLATE = os.getenv('LIVE_STREAMING_STREAM_PATH_TEMPLATE', '').strip()
-LIVE_STREAMING_API_TIMEOUT_SECONDS = max(3, int(os.getenv('LIVE_STREAMING_API_TIMEOUT_SECONDS', '10')))
-LIVE_STREAMING_ALLOWED_DOMAINS = tuple(
+# Genius Sports Video-v3 (PRODPRM) Live & VOD Streaming Configuration
+GENIUS_VIDEO_ENABLED = os.getenv('GENIUS_VIDEO_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+GENIUS_VIDEO_API_BASE_URL = os.getenv(
+    'GENIUS_VIDEO_API_BASE_URL',
+    'https://api.geniussports.com/Video-v3/PRODPRM',
+).strip().rstrip('/')
+GENIUS_AUTH_API_URL = os.getenv(
+    'GENIUS_AUTH_API_URL',
+    'https://api.geniussports.com/Auth-v1/PROD/login',
+).strip()
+GENIUS_VIDEO_API_KEY = os.getenv('GENIUS_VIDEO_API_KEY', '').strip()
+GENIUS_AUTH_USERNAME = os.getenv('GENIUS_AUTH_USERNAME', '').strip()
+GENIUS_AUTH_PASSWORD = os.getenv('GENIUS_AUTH_PASSWORD', '').strip()
+GENIUS_VIDEO_DEFAULT_REGION = os.getenv('GENIUS_VIDEO_DEFAULT_REGION', 'IN').strip().upper()
+GENIUS_VIDEO_TIMEOUT_SECONDS = max(3, int(os.getenv('GENIUS_VIDEO_TIMEOUT_SECONDS', '10')))
+GENIUS_VIDEO_FIXTURES_CACHE_SECONDS = max(10, int(os.getenv('GENIUS_VIDEO_FIXTURES_CACHE_SECONDS', '60')))
+GENIUS_VIDEO_ALLOWED_DOMAINS = tuple(
     d.strip().lower()
-    for d in os.getenv('LIVE_STREAMING_ALLOWED_DOMAINS', '').split(',')
+    for d in os.getenv('GENIUS_VIDEO_ALLOWED_DOMAINS', '').split(',')
     if d.strip()
 )
 

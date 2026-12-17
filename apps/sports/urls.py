@@ -1,11 +1,12 @@
-"""URL routes for Betfair Vendor Sports APIs (Cricket, Football, Tennis) and Video Streaming."""
+"""URL routes for Sports Data (Cricket Database, Football/Tennis providers), Betting, and Genius Video."""
 from django.urls import path
 
 from .views import (
-    BetfairOddsView,
-    BetfairResultsView,
-    SportVendorMatchDetailView,
-    SportVendorMatchListView,
+    CricketPlayerStatsView,
+    CricketSearchView,
+    CricketUsageView,
+    SportMatchDetailView,
+    SportMatchListView,
     SportsBetAdminSettleView,
     SportsBetListView,
     SportsBetPlaceView,
@@ -13,32 +14,29 @@ from .views import (
     SportsEventDetailView,
     SportsEventListView,
     SportsEventStreamView,
-    VendorEventListView,
+    SportsProvidersStatusView,
 )
 
 app_name = 'sports'
 
 urlpatterns = [
-    # Betfair Vendor APIs (https://vendorapi.tresting.com/v3/)
-    path('vendor/events/', VendorEventListView.as_view(), name='vendor-event-list'),
-    path('odds/', BetfairOddsView.as_view(), name='vendor-odds'),
-    path('results/', BetfairResultsView.as_view(), name='vendor-results'),
+    path('providers/status/', SportsProvidersStatusView.as_view(), name='sports-providers-status'),
+    path('cricket/usage/', CricketUsageView.as_view(), name='cricket-usage'),
+    path('cricket/search/', CricketSearchView.as_view(), name='cricket-search'),
+    path('cricket/players/<str:player_slug>/', CricketPlayerStatsView.as_view(), name='cricket-player-stats'),
 
-    # Per-Sport Normalized Endpoints
-    path('cricket/', SportVendorMatchListView.as_view(sport_key='cricket'), name='cricket-matches'),
-    path('cricket/<str:event_id>/', SportVendorMatchDetailView.as_view(sport_key='cricket'), name='cricket-detail'),
-    path('football/', SportVendorMatchListView.as_view(sport_key='football'), name='football-matches'),
-    path('football/<str:event_id>/', SportVendorMatchDetailView.as_view(sport_key='football'), name='football-detail'),
-    path('tennis/', SportVendorMatchListView.as_view(sport_key='tennis'), name='tennis-matches'),
-    path('tennis/<str:event_id>/', SportVendorMatchDetailView.as_view(sport_key='tennis'), name='tennis-detail'),
+    path('cricket/', SportMatchListView.as_view(sport_key='cricket'), name='cricket-matches'),
+    path('cricket/<str:event_id>/', SportMatchDetailView.as_view(sport_key='cricket'), name='cricket-detail'),
+    path('football/', SportMatchListView.as_view(sport_key='football'), name='football-matches'),
+    path('football/<str:event_id>/', SportMatchDetailView.as_view(sport_key='football'), name='football-detail'),
+    path('tennis/', SportMatchListView.as_view(sport_key='tennis'), name='tennis-matches'),
+    path('tennis/<str:event_id>/', SportMatchDetailView.as_view(sport_key='tennis'), name='tennis-detail'),
 
-    # Sports Bet Placement & Settlement Endpoints
     path('bets/place/', SportsBetPlaceView.as_view(), name='sports-bets-place'),
     path('bets/settle/', SportsBetSettleView.as_view(), name='sports-bets-settle'),
     path('bets/', SportsBetListView.as_view(), name='sports-bets-list'),
     path('admin/settle/', SportsBetAdminSettleView.as_view(), name='sports-bets-admin-settle'),
 
-    # Separate Authorized Video Streaming Endpoints
     path('events/', SportsEventListView.as_view(), name='sports-events-list'),
     path('events/<str:event_id>/', SportsEventDetailView.as_view(), name='sports-event-detail'),
     path('events/<str:event_id>/stream/', SportsEventStreamView.as_view(), name='sports-event-stream'),

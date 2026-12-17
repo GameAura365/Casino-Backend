@@ -1,44 +1,38 @@
 """
-Football (Soccer) Service backed by Betfair Vendor Sports API.
+Football Provider Service Interface.
 
-Supports:
-- Dynamic Soccer/Football sportId discovery via eventList
-- Competitions & matches (`seriesList`, `matchList`)
-- Markets & runners (`marketList`)
-- Back/Lay match odds (`betfairOdds`)
-- Match results (`betfairResults`)
-
-Explicitly flags live match scores, match clock, first/second-half status, match events
-(goals/cards/substitutions), and match statistics (possession/shots/corners) as unsupported
-by BETFAIR API DOCUMENT.docx until a dedicated football live-score API is integrated.
+All previous third-party Football API integrations have been removed.
+This service preserves a clean provider structure without making external calls
+or generating fake fixtures, scores, odds, or statistics.
 """
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-from .betfair_vendor_client import BetfairVendorClient
-from .cricket_service import derive_match_status
-from .streaming_service import VideoStreamingService
+from .cricket_service import SportsProviderError
+
+FOOTBALL_UNAVAILABLE_NOTICE = (
+    'Football live data is currently unavailable: previous third-party Football API '
+    'integrations have been removed, and no authorized external Football provider is '
+    'configured yet.'
+)
 
 FOOTBALL_CAPABILITIES = {
-    'oddsSupported': True,
-    'resultsSupported': True,
+    'oddsSupported': False,
+    'resultsSupported': False,
     'liveScoreSupported': False,
     'matchClockSupported': False,
-    'halfStatusSupported': False,
-    'eventsTimelineSupported': False,
+    'halvesStatusSupported': False,
+    'matchEventsSupported': False,
     'statisticsSupported': False,
-    'videoStreamSupported': False,
-    'notice': (
-        'Football/Soccer competitions, match markets, back/lay odds, and settled results come from the Betfair Vendor API. '
-        'Live match score, match clock, 1st/2nd half status, goals/cards/substitutions, and possession/shots/corners '
-        'are not included in BETFAIR API DOCUMENT.docx and require a dedicated football live-score provider endpoint.'
-    ),
+    'notice': FOOTBALL_UNAVAILABLE_NOTICE,
 }
 
 
-class FootballVendorService:
-    """Dedicated domain service for Football (Soccer) competitions, matches, odds, and results."""
+class FootballProviderService:
+    """Placeholder provider layer awaiting an authorized Football data & odds API."""
 
-    SPORT_ALIASES = ('soccer', 'football')
+    @staticmethod
+    def is_configured() -> bool:
+        return False
 
     @classmethod
     def get_matches(
@@ -49,80 +43,26 @@ class FootballVendorService:
         status_filter: str = 'all',
         refresh: bool = False,
     ) -> Dict[str, Any]:
-        sport_entry = BetfairVendorClient.resolve_sport(cls.SPORT_ALIASES, refresh=refresh)
-        if sport_entry is None:
-            return {
-                'sport': 'football',
-                'sportId': None,
-                'providerAvailable': False,
-                'competitions': [],
-                'matches': [],
-                'capabilities': FOOTBALL_CAPABILITIES,
-                'notice': 'Soccer/Football was not returned by vendor eventList.',
-            }
-
-        competitions, raw_matches = BetfairVendorClient.fetch_matches_across_series(
-            sport_entry['sportId'],
-            competition_id=competition_id,
-            tournament_filter=tournament,
-            max_series=15,
-            refresh=refresh,
-        )
-
-        norm_status = str(status_filter or 'all').strip().lower()
-        matches: List[Dict[str, Any]] = []
-        for m in raw_matches:
-            st = derive_match_status(m.get('openDate'))
-            if norm_status in ('live', 'upcoming', 'completed') and st != norm_status:
-                continue
-            matches.append(
-                {
-                    **m,
-                    'sport': 'football',
-                    'sportId': sport_entry['sportId'],
-                    'status': st,
-                }
-            )
-
-        matches.sort(
-            key=lambda m: (
-                0 if (' v ' in m.get('name', '').lower() or ' vs ' in m.get('name', '').lower()) else 1,
-                0 if str(m.get('openDate') or '').startswith('2026') or str(m.get('openDate') or '').startswith('2027') else 1,
-                0 if m['status'] == 'live' else 1,
-                -(m.get('marketCount') or 0),
-            )
-        )
+        from .streaming_service import VideoStreamingService
 
         return {
             'sport': 'football',
-            'sportId': sport_entry['sportId'],
-            'providerAvailable': True,
-            'competitions': competitions,
-            'matches': matches,
-            'capabilities': FOOTBALL_CAPABILITIES,
-        }
-
-    @classmethod
-    def get_match_detail(cls, event_id: str, refresh: bool = False) -> Dict[str, Any]:
-        bundle = BetfairVendorClient.fetch_event_markets_and_results(event_id, refresh=refresh)
-        primary = bundle['primary']
-        return {
-            'sport': 'football',
-            'eventId': str(event_id),
-            'eventName': primary.get('eventName', ''),
-            'competitionName': primary.get('competitionName', ''),
-            'openDate': primary.get('openDate'),
-            'status': (
-                'completed'
-                if bundle['has_results']
-                else derive_match_status(primary.get('openDate'), inplay=bundle['is_inplay'])
-            ),
-            'markets': bundle['markets'],
-            'results': bundle['results'],
-            'embedStreamUrl': VideoStreamingService.build_embed_url(event_id, sport='football'),
+            'sportId': None,
+            'providerName': 'Unconfigured',
+            'providerAvailable': False,
+            'competitions': [],
+            'matches': [],
             'capabilities': {
                 **FOOTBALL_CAPABILITIES,
                 'videoStreamSupported': VideoStreamingService.is_streaming_enabled(),
             },
-            'warnings': bundle['warnings'],
+            'notice': FOOTBALL_UNAVAILABLE_NOTICE,
         }
+
+    @classmethod
+    def get_match_detail(cls, event_id: str, refresh: bool = False) -> Dict[str, Any]:
+        raise SportsProviderError(
+            FOOTBALL_UNAVAILABLE_NOTICE,
+            code='PROVIDER_UNCONFIGURED',
+            status_code=503,
+        )

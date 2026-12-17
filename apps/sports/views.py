@@ -1,8 +1,10 @@
 """
 REST API Views for:
-1. Betfair Vendor Sports Integration (`https://vendorapi.tresting.com/v3/`)
-   - Cricket, Football (Soccer), Tennis matches, tournaments, markets, odds, bookmaker/fancy & results
-2. Separate Authorized Video Streaming Endpoints (/api/sports/events/<event_id>/stream/)
+1. Sports Data Providers:
+   - Cricket: Cricket Database API (`https://api.cricketdatabase.com/v1`)
+   - Football & Tennis: Placeholder provider interfaces (no external feed configured)
+2. Sports Bet Placement & Settlement (/api/sports/bets/*)
+3. Authorized Video Streaming via Genius Sports Video-v3 (/api/sports/events/*)
 """
 from decimal import Decimal, InvalidOperation
 import logging
@@ -16,13 +18,12 @@ from core.utils import standard_response
 
 from .serializers import SportsBetSerializer, SportsEventSerializer
 from .services import (
-    BetfairVendorClient,
-    BetfairVendorError,
-    CricketVendorService,
-    FootballVendorService,
+    CricketDatabaseService,
+    FootballProviderService,
     SportsBetError,
     SportsBettingService,
-    TennisVendorService,
+    SportsProviderError,
+    TennisProviderService,
     VideoStreamingError,
     VideoStreamingService,
 )
@@ -30,9 +31,9 @@ from .services import (
 logger = logging.getLogger('apps.sports')
 
 SPORT_SERVICE_MAP = {
-    'cricket': CricketVendorService,
-    'football': FootballVendorService,
-    'tennis': TennisVendorService,
+    'cricket': CricketDatabaseService,
+    'football': FootballProviderService,
+    'tennis': TennisProviderService,
 }
 
 
@@ -46,7 +47,7 @@ def _is_truthy(raw_val) -> bool:
     return str(raw_val or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
-def _vendor_error_response(exc: BetfairVendorError):
+def _provider_error_response(exc: SportsProviderError):
     return _no_cache(
         standard_response(
             success=False,
@@ -57,36 +58,108 @@ def _vendor_error_response(exc: BetfairVendorError):
     )
 
 
-class VendorEventListView(APIView):
-    """GET /api/sports/vendor/events/ — Retrieve live sports list from `eventList`."""
+class SportsProvidersStatusView(APIView):
+    """GET /api/sports/providers/status/ — Health & configuration overview without exposing secrets."""
 
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = 'sports_events'
 
     def get(self, request):
-        refresh = _is_truthy(request.query_params.get('refresh'))
+        cricket_status = None
+        cricket_error = None
         try:
-            sports = BetfairVendorClient.get_event_list(refresh=refresh)
-        except BetfairVendorError as exc:
-            return _vendor_error_response(exc)
+            cricket_status = CricketDatabaseService.get_status(
+                refresh=_is_truthy(request.query_params.get('refresh'))
+            )
+        except SportsProviderError as exc:
+            cricket_error = exc.message
 
         return _no_cache(
             standard_response(
                 data={
-                    'sports': sports,
-                    'count': len(sports),
+                    'providers': [
+                        {
+                            'sport': 'cricket',
+                            'providerName': 'Cricket Database',
+                            'configured': CricketDatabaseService.is_configured(),
+                            'available': cricket_error is None,
+                            'statusSummary': cricket_status,
+                            'rateLimit': CricketDatabaseService.get_cached_rate_meta(),
+                            'notice': cricket_error,
+                        },
+                        {
+                            'sport': 'football',
+                            'providerName': 'Unconfigured',
+                            'configured': FootballProviderService.is_configured(),
+                            'available': False,
+                            'notice': 'Live Football API provider not configured.',
+                        },
+                        {
+                            'sport': 'tennis',
+                            'providerName': 'Unconfigured',
+                            'configured': TennisProviderService.is_configured(),
+                            'available': False,
+                            'notice': 'Live Tennis API provider not configured.',
+                        },
+                    ],
+                    'videoStreaming': VideoStreamingService.get_stream_config(),
                 },
-                message='Vendor sports eventList retrieved successfully.',
+                message='Sports provider status retrieved successfully.',
             )
         )
 
 
-class SportVendorMatchListView(APIView):
+class CricketUsageView(APIView):
+    """GET /api/sports/cricket/usage/ — Returns Cricket Database key plan & daily quota (0 quota cost)."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        try:
+            usage = CricketDatabaseService.get_usage()
+        except SportsProviderError as exc:
+            return _provider_error_response(exc)
+        return _no_cache(standard_response(data=usage, message='Cricket Database usage retrieved successfully.'))
+
+
+class CricketSearchView(APIView):
+    """GET /api/sports/cricket/search/?q=... — Search Cricket Database players, teams, venues, competitions."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'sports_events'
+
+    def get(self, request):
+        q = str(request.query_params.get('q') or '').strip()
+        refresh = _is_truthy(request.query_params.get('refresh'))
+        try:
+            results = CricketDatabaseService.search_entities(q, refresh=refresh)
+        except SportsProviderError as exc:
+            return _provider_error_response(exc)
+        return _no_cache(standard_response(data=results, message='Cricket search completed successfully.'))
+
+
+class CricketPlayerStatsView(APIView):
+    """GET /api/sports/cricket/players/<player_slug>/ — Player profile & career format statistics."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'sports_events'
+
+    def get(self, request, player_slug: str):
+        refresh = _is_truthy(request.query_params.get('refresh'))
+        try:
+            stats = CricketDatabaseService.get_player_stats(player_slug, refresh=refresh)
+        except SportsProviderError as exc:
+            return _provider_error_response(exc)
+        return _no_cache(standard_response(data=stats, message='Cricket player statistics retrieved successfully.'))
+
+
+class SportMatchListView(APIView):
     """
     GET /api/sports/<sport>/
-    Parameterized view for Cricket, Football, and Tennis match feeds.
-    Supports query params: competition_id, tournament, status, tier, refresh.
+    Parameterized view for Cricket (Cricket Database), Football, and Tennis match feeds.
     """
 
     permission_classes = [AllowAny]
@@ -114,8 +187,8 @@ class SportVendorMatchListView(APIView):
 
         try:
             payload = service.get_matches(**kwargs)
-        except BetfairVendorError as exc:
-            return _vendor_error_response(exc)
+        except SportsProviderError as exc:
+            return _provider_error_response(exc)
 
         return _no_cache(
             standard_response(
@@ -125,11 +198,8 @@ class SportVendorMatchListView(APIView):
         )
 
 
-class SportVendorMatchDetailView(APIView):
-    """
-    GET /api/sports/<sport>/<event_id>/
-    Retrieves match markets, Betfair odds, bookmaker/fancy (Cricket), and settled results.
-    """
+class SportMatchDetailView(APIView):
+    """GET /api/sports/<sport>/<event_id>/ — Retrieves normalized match details."""
 
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
@@ -147,93 +217,22 @@ class SportVendorMatchDetailView(APIView):
 
         refresh = _is_truthy(request.query_params.get('refresh'))
         try:
-            payload = service.get_match_detail(event_id, refresh=refresh)
-        except BetfairVendorError as exc:
-            return _vendor_error_response(exc)
+            if self.sport_key == 'cricket':
+                include_deliveries = str(request.query_params.get('include_deliveries') or '1').strip() != '0'
+                payload = service.get_match_detail(
+                    event_id,
+                    refresh=refresh,
+                    include_deliveries=include_deliveries,
+                )
+            else:
+                payload = service.get_match_detail(event_id, refresh=refresh)
+        except SportsProviderError as exc:
+            return _provider_error_response(exc)
 
         return _no_cache(
             standard_response(
                 data=payload,
                 message=f'{self.sport_key.title()} match details retrieved successfully.',
-            )
-        )
-
-
-class BetfairOddsView(APIView):
-    """GET /api/sports/odds/?marketIds=... — Direct Betfair back/lay odds lookup."""
-
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = 'sports_events'
-
-    def get(self, request):
-        raw_ids = str(
-            request.query_params.get('marketIds') or request.query_params.get('market_ids') or ''
-        ).strip()
-        market_ids = [m.strip() for m in raw_ids.split(',') if m.strip()]
-        if not market_ids:
-            return standard_response(
-                success=False,
-                message='marketIds query parameter is required.',
-                errors={'code': 'INVALID_PARAM'},
-                status_code=400,
-            )
-        refresh = _is_truthy(request.query_params.get('refresh'))
-        try:
-            odds = BetfairVendorClient.get_betfair_odds(market_ids, refresh=refresh)
-        except BetfairVendorError as exc:
-            return _vendor_error_response(exc)
-
-        return _no_cache(
-            standard_response(
-                data={'odds': odds, 'count': len(odds)},
-                message='Betfair odds retrieved successfully.',
-            )
-        )
-
-
-class BetfairResultsView(APIView):
-    """GET /api/sports/results/?marketIds=...&eventId=... — Match & fancy settlement results."""
-
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = 'sports_events'
-
-    def get(self, request):
-        raw_ids = str(
-            request.query_params.get('marketIds') or request.query_params.get('market_ids') or ''
-        ).strip()
-        event_id = str(
-            request.query_params.get('eventId') or request.query_params.get('event_id') or ''
-        ).strip()
-        market_ids = [m.strip() for m in raw_ids.split(',') if m.strip()]
-
-        if not market_ids and not event_id:
-            return standard_response(
-                success=False,
-                message='Provide marketIds and/or eventId query parameter.',
-                errors={'code': 'INVALID_PARAM'},
-                status_code=400,
-            )
-
-        refresh = _is_truthy(request.query_params.get('refresh'))
-        results = []
-        fancy_results = []
-        try:
-            if market_ids:
-                results = BetfairVendorClient.get_betfair_results(market_ids, refresh=refresh)
-            if event_id:
-                fancy_results = BetfairVendorClient.get_fancy_result(event_id, refresh=refresh)
-        except BetfairVendorError as exc:
-            return _vendor_error_response(exc)
-
-        return _no_cache(
-            standard_response(
-                data={
-                    'results': results,
-                    'fancyResults': fancy_results,
-                },
-                message='Vendor settlement results retrieved successfully.',
             )
         )
 
@@ -302,9 +301,8 @@ class SportsEventDetailView(APIView):
 class SportsEventStreamView(APIView):
     """
     GET /api/sports/events/<event_id>/stream/
-    Requires authenticated JWT user and returns authorized live streaming
-    playback metadata without exposing private API Bearer credentials.
-    Kept strictly separate from Betfair odds APIs.
+    Requires authenticated JWT user and returns authorized Genius Sports Video-v3
+    playback metadata without exposing private API credentials.
     """
 
     permission_classes = [IsAuthenticated]
@@ -312,10 +310,16 @@ class SportsEventStreamView(APIView):
     throttle_scope = 'sports_stream'
 
     def get(self, request, event_id: str):
+        region = str(request.query_params.get('region') or '').strip()
+        device = str(request.query_params.get('device') or 'DESKTOP').strip()
+        dma = str(request.query_params.get('dma') or '').strip()
         try:
             stream_payload = VideoStreamingService.get_authorized_stream(
                 event_id=event_id,
                 user=request.user,
+                region=region,
+                device=device,
+                dma=dma,
             )
         except VideoStreamingError as exc:
             logger.info(
@@ -416,7 +420,7 @@ class SportsBetListView(APIView):
 class SportsBetSettleView(APIView):
     """
     POST /api/sports/bets/settle/
-    Checks vendor betfairResults & fancyResult for caller's PENDING bets and
+    Checks Cricket Database / internal settlement status for caller's PENDING bets and
     credits winning coins (or refunds voided bets) atomically.
     """
 

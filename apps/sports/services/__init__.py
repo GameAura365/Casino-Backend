@@ -1,18 +1,18 @@
-from .betfair_vendor_client import BetfairVendorClient, BetfairVendorError
 from .betting_service import SportsBetError, SportsBettingService
-from .cricket_service import CricketVendorService
-from .football_service import FootballVendorService
-from .streaming_service import VideoStreamingError, VideoStreamingService
-from .tennis_service import TennisVendorService
+from .cricket_service import CricketDatabaseService, SportsProviderError
+from .football_service import FootballProviderService
+from .genius_video_service import GeniusVideoClient, VideoStreamingError
+from .streaming_service import VideoStreamingService
+from .tennis_service import TennisProviderService
 
 __all__ = [
-    'BetfairVendorClient',
-    'BetfairVendorError',
+    'CricketDatabaseService',
+    'FootballProviderService',
+    'TennisProviderService',
+    'SportsProviderError',
     'SportsBetError',
     'SportsBettingService',
-    'CricketVendorService',
-    'FootballVendorService',
-    'TennisVendorService',
+    'GeniusVideoClient',
     'VideoStreamingError',
     'VideoStreamingService',
 ]

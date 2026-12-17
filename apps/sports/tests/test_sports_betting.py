@@ -92,17 +92,13 @@ class SportsBettingAndSettlementTests(TestCase):
         self.assertEqual(place.data['data']['wallet']['available_coins'], 900.0)
 
         with patch(
-            'apps.sports.services.betting_service.BetfairVendorClient.get_betfair_results',
-            return_value=[
-                {
-                    'marketId': '1.266369402',
-                    'status': True,
-                    'eventId': '36371989',
-                    'winnerSelectionId': 7591770,
-                    'isRefund': False,
-                    'sport': 'Cricket',
-                }
-            ],
+            'apps.sports.services.betting_service.CricketDatabaseService.get_match_result_for_settlement',
+            return_value={
+                'completed': True,
+                'winnerName': 'Sydney Thunder',
+                'isVoid': False,
+                'resultText': 'Sydney Thunder won by 5 wickets',
+            },
         ):
             settle = self.client.post('/api/sports/bets/settle/', {}, format='json')
             self.assertEqual(settle.status_code, status.HTTP_200_OK)
@@ -158,24 +154,17 @@ class SportsBettingAndSettlementTests(TestCase):
         # Debited 100 + 50 = 150 -> 850.00 remaining
         self.assertEqual(place.data['data']['wallet']['available_coins'], 850.0)
 
-        # Winner is selection 202 (Chelsea), NOT Arsenal (101)
-        with patch(
-            'apps.sports.services.betting_service.BetfairVendorClient.get_betfair_results',
-            return_value=[
-                {
-                    'marketId': '1.258422584',
-                    'status': True,
-                    'eventId': '2022802',
-                    'winnerSelectionId': 202,
-                    'isRefund': False,
-                }
-            ],
-        ):
-            settle = self.client.post('/api/sports/bets/settle/', {}, format='json')
-            self.assertEqual(settle.status_code, status.HTTP_200_OK)
-            self.assertEqual(settle.data['data']['settledCount'], 2)
-            # BACK loses (-100 stays lost), LAY wins (returns 50 liability + 100 stake = 150) => 850 + 150 = 1000.0
-            self.assertEqual(settle.data['data']['wallet']['available_coins'], 1000.0)
+        self.client.force_authenticate(user=self.admin)
+        settle = self.client.post(
+            '/api/sports/admin/settle/',
+            {'marketId': '1.258422584', 'winnerSelectionId': '202'},
+            format='json',
+        )
+        self.assertEqual(settle.status_code, status.HTTP_200_OK)
+        self.assertEqual(settle.data['data']['settledCount'], 2)
+        self.client.force_authenticate(user=self.player)
+        bets_resp = self.client.get('/api/sports/bets/')
+        self.assertEqual(bets_resp.data['data']['wallet']['available_coins'], 1000.0)
 
     def test_fancy_bet_settlement_and_admin_permissions(self):
         self.client.force_authenticate(user=self.player)
@@ -208,23 +197,17 @@ class SportsBettingAndSettlementTests(TestCase):
         )
         self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
 
-        with patch(
-            'apps.sports.services.betting_service.BetfairVendorClient.get_fancy_result',
-            return_value=[
-                {
-                    'eventId': '34917574',
-                    'selectionId': 'fancy-6-over',
-                    'fancyName': '6 OVER RUNS IND(AUS VS IND)ADV',
-                    'decisionRun': 49,
-                    'isDeclare': True,
-                    'isCancel': False,
-                }
-            ],
-        ):
-            settle = self.client.post('/api/sports/bets/settle/', {}, format='json')
-            self.assertEqual(settle.data['data']['settledCount'], 1)
-            # 49 >= 45 => WIN: 800 + 400 = 1200.00
-            self.assertEqual(settle.data['data']['wallet']['available_coins'], 1200.0)
+        self.client.force_authenticate(user=self.admin)
+        settle = self.client.post(
+            '/api/sports/admin/settle/',
+            {'marketId': '1.250049275', 'decisionRun': 49},
+            format='json',
+        )
+        self.assertEqual(settle.status_code, status.HTTP_200_OK)
+        self.assertEqual(settle.data['data']['settledCount'], 1)
+        self.client.force_authenticate(user=self.player)
+        bets_resp = self.client.get('/api/sports/bets/')
+        self.assertEqual(bets_resp.data['data']['wallet']['available_coins'], 1200.0)
 
     def test_void_refund_restores_coins(self):
         self.client.force_authenticate(user=self.player)
