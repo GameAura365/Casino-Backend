@@ -1,4 +1,4 @@
-"""URL routes for Sports Data (Cricket Database, Football/Tennis providers), Betting, and Genius Video."""
+"""URL routes for Sports Data (Cricket Database, Football/Tennis providers), Betting, and Live Video Streaming."""
 from django.urls import path
 
 from .views import (

@@ -4,7 +4,7 @@ REST API Views for:
    - Cricket: Cricket Database API (`https://api.cricketdatabase.com/v1`)
    - Football & Tennis: Placeholder provider interfaces (no external feed configured)
 2. Sports Bet Placement & Settlement (/api/sports/bets/*)
-3. Authorized Video Streaming via Genius Sports Video-v3 (/api/sports/events/*)
+3. Live Video Streaming Placeholder (/api/sports/events/*)
 """
 from decimal import Decimal, InvalidOperation
 import logging
@@ -301,8 +301,8 @@ class SportsEventDetailView(APIView):
 class SportsEventStreamView(APIView):
     """
     GET /api/sports/events/<event_id>/stream/
-    Requires authenticated JWT user and returns authorized Genius Sports Video-v3
-    playback metadata without exposing private API credentials.
+    Requires authenticated JWT user and returns stream status or configured
+    authorized stream payload without exposing private credentials.
     """
 
     permission_classes = [IsAuthenticated]
