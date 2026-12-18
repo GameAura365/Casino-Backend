@@ -111,6 +111,7 @@ from apps.games.views.live_round_views import (
     AdminLiveRoundListView,
     AdminLiveRoundDeclareView,
 )
+from config.api_discovery import build_api_discovery_urlpatterns
 from apps.games.views.admin_casino_views import (
     AdminCasinoRoomListView,
     AdminCasinoRoomDetailView,
@@ -152,6 +153,7 @@ def api_root_view(request):
         "portals": {
             "admin": "/admin/",
             "health": "/api/health/",
+            "api_index": "/api/",
         }
     })
 
@@ -160,13 +162,17 @@ urlpatterns = [
     # Health Check & Root Discovery
     path('', api_root_view, name='api-root'),
     path('api/health/', api_root_view, name='api-health'),
+    *build_api_discovery_urlpatterns(),
 
     # Django Admin Portal
     path('admin/', admin.site.urls),
 
-    # JWT Authentication Endpoints
+    # JWT Authentication Endpoints (with and without trailing slash for POST clients)
+    path('api/auth/token', TokenObtainPairView.as_view(), name='token_obtain_pair_noslash'),
     path('api/auth/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('api/auth/token/refresh', TokenRefreshView.as_view(), name='token_refresh_noslash'),
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/auth/token/verify', TokenVerifyView.as_view(), name='token_verify_noslash'),
     path('api/auth/token/verify/', TokenVerifyView.as_view(), name='token_verify'),
 
     # ========================================================================
@@ -239,7 +245,9 @@ urlpatterns = [
     path('api/notifications/', include('apps.notifications.urls', namespace='legacy-notifications')),
 
     # Admin Management Endpoints
+    path('api/admin/login', AdminLoginView.as_view(), name='admin-login-noslash'),
     path('api/admin/login/', AdminLoginView.as_view(), name='admin-login-direct'),
+    path('api/casino-manager/login', CasinoManagerLoginView.as_view(), name='casino-manager-login-noslash'),
     path('api/casino-manager/login/', CasinoManagerLoginView.as_view(), name='casino-manager-login-direct'),
     path('api/casino-manager/games/', CasinoManagerGameListView.as_view(), name='casino-manager-games-list'),
     path('api/casino-manager/games/<str:game_id_or_slug>/limits/', CasinoManagerGameLimitsView.as_view(), name='casino-manager-game-limits'),
@@ -299,6 +307,7 @@ urlpatterns = [
     path('api/banners/admin/<str:slot_id>/', AdminBannerDetailView.as_view(), name='banners-admin-detail-alias-direct'),
 
     # Agent Authentication & Self Operations (/api/agent/...)
+    path('api/agent/login', AgentAuthLoginView.as_view(), name='agent-login-noslash'),
     path('api/agent/login/', AgentAuthLoginView.as_view(), name='agent-login-direct'),
     path('api/agent/change-password/', AgentAuthChangePasswordView.as_view(), name='agent-change-password-direct'),
     path('api/agent/forgot-password/', AgentAuthForgotPasswordView.as_view(), name='agent-forgot-password-direct'),
@@ -342,10 +351,13 @@ urlpatterns = [
 
     # User Authentication & Profile Endpoints (/api/user/...)
     path('api/sports/', include('apps.sports.urls')),
+    path('api/user/login', UserLoginView.as_view(), name='user-login-noslash'),
     path('api/user/login/', UserLoginView.as_view(), name='user-login-direct'),
     path('api/user/seamless-token/', SeamlessUserTokenView.as_view(), name='user-seamless-token-direct'),
     path('api/auth/seamless-token/', SeamlessUserTokenView.as_view(), name='auth-seamless-token-direct'),
+    path('api/users/login', UserLoginView.as_view(), name='users-login-noslash'),
     path('api/users/login/', UserLoginView.as_view(), name='users-login-direct'),
+    path('api/auth/login', UserLoginView.as_view(), name='auth-login-noslash'),
     path('api/auth/login/', UserLoginView.as_view(), name='auth-login-direct'),
     path('api/user/change-password/', UserChangePasswordView.as_view(), name='user-change-password-direct'),
     path('api/user/forgot-password/', UserForgotPasswordView.as_view(), name='user-forgot-password-direct'),

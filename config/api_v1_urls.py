@@ -4,9 +4,12 @@ Provides clean modular domain-oriented routing for all platform capabilities.
 """
 from django.urls import include, path
 
+from config.api_discovery import api_v1_index_view
+
 app_name = 'v1'
 
 urlpatterns = [
+    path('', api_v1_index_view, name='v1-index'),
     # Identity, Authentication, and Agent Management
     path('users/', include('apps.users.urls', namespace='users')),
 
