@@ -134,13 +134,44 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# Database Configuration: Hostinger MySQL / MariaDB (or local MySQL).
-# Supports both GAMING_DB_* (existing .env) and standard DB_* environment variables.
-DB_HOST = os.getenv('GAMING_DB_HOST') or os.getenv('DB_HOST') or '127.0.0.1'
-DB_PORT = os.getenv('GAMING_DB_PORT') or os.getenv('DB_PORT') or '3306'
-DB_NAME = os.getenv('GAMING_DB_NAME') or os.getenv('DB_NAME') or 'gaming_db'
-DB_USER = os.getenv('GAMING_DB_USER') or os.getenv('DB_USER') or 'gaming_user'
-DB_PASSWORD = os.getenv('GAMING_DB_PASSWORD') or os.getenv('DB_PASSWORD') or ''
+# Database Configuration: Hostinger MySQL / MariaDB, Railway MySQL, or local MySQL.
+# Supports GAMING_DB_*, DB_*, and Railway's MYSQL* environment variables.
+DB_HOST = (
+    os.getenv('GAMING_DB_HOST')
+    or os.getenv('DB_HOST')
+    or os.getenv('MYSQLHOST')
+    or os.getenv('MYSQL_HOST')
+    or '127.0.0.1'
+)
+DB_PORT = (
+    os.getenv('GAMING_DB_PORT')
+    or os.getenv('DB_PORT')
+    or os.getenv('MYSQLPORT')
+    or os.getenv('MYSQL_PORT')
+    or '3306'
+)
+DB_NAME = (
+    os.getenv('GAMING_DB_NAME')
+    or os.getenv('DB_NAME')
+    or os.getenv('MYSQLDATABASE')
+    or os.getenv('MYSQL_DATABASE')
+    or 'gaming_db'
+)
+DB_USER = (
+    os.getenv('GAMING_DB_USER')
+    or os.getenv('DB_USER')
+    or os.getenv('MYSQLUSER')
+    or os.getenv('MYSQL_USER')
+    or 'gaming_user'
+)
+DB_PASSWORD = (
+    os.getenv('GAMING_DB_PASSWORD')
+    or os.getenv('DB_PASSWORD')
+    or os.getenv('MYSQLPASSWORD')
+    or os.getenv('MYSQL_PASSWORD')
+    or os.getenv('MYSQL_ROOT_PASSWORD')
+    or ''
+)
 
 # With core.db_pool active, CONN_MAX_AGE=0 returns connections to the shared pool
 # after each request so 5-10 pooled MySQL connections serve all threads safely.
@@ -148,6 +179,7 @@ DB_CONN_MAX_AGE = int(os.getenv('DB_CONN_MAX_AGE', '0'))
 
 _db_options = {
     'charset': 'utf8mb4',
+    'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
     'connect_timeout': int(os.getenv('DB_CONNECT_TIMEOUT', '10')),
     'read_timeout': int(os.getenv('DB_READ_TIMEOUT', '30')),
     'write_timeout': int(os.getenv('DB_WRITE_TIMEOUT', '30')),

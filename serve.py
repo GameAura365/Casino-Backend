@@ -29,10 +29,11 @@ import pymysql
 from django.conf import settings
 from waitress import serve
 
+# Default to production for deployed servers; opt in to development explicitly.
 _default_settings = (
-    'config.settings.production'
-    if os.getenv('GAMING_ENV', '').strip().lower() in ('production', 'prod')
-    else 'config.settings.development'
+    'config.settings.development'
+    if os.getenv('GAMING_ENV', '').strip().lower() in ('development', 'dev', 'local', 'test')
+    else 'config.settings.production'
 )
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', os.getenv('GAMING_SETTINGS_MODULE', _default_settings))
 
@@ -68,8 +69,9 @@ def wait_for_database(interval):
 
 
 if __name__ == '__main__':
-    host = os.getenv('GAMING_SERVE_HOST', '127.0.0.1')
-    port = int(os.getenv('GAMING_SERVE_PORT', '8000'))
+    # Railway (and most PaaS) inject PORT and require binding on 0.0.0.0.
+    host = os.getenv('GAMING_SERVE_HOST') or ('0.0.0.0' if os.getenv('PORT') else '127.0.0.1')
+    port = int(os.getenv('PORT') or os.getenv('GAMING_SERVE_PORT') or '8000')
     threads = max(1, int(os.getenv('GAMING_SERVE_THREADS', '4')))
 
     if os.getenv('GAMING_SERVE_WAIT_DB', '0').lower() in ('1', 'true', 'yes'):

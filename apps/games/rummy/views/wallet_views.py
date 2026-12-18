@@ -280,7 +280,10 @@ class RummyTableBuyInView(RummyBaseAPIView):
                     game_id=previous_game_id,
                     game__room=room,
                     game__is_settled=False,
-                    game__status=RummyGameSession.Status.WAITING,
+                    game__status__in=[
+                        RummyGameSession.Status.WAITING,
+                        RummyGameSession.Status.ACTIVE,
+                    ],
                 )
                 .first()
             )
@@ -520,8 +523,26 @@ class RummyTableActionView(RummyBaseAPIView):
 
         if action == 'declare':
             if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
+                if game.winner_id == request.user.id:
+                    wallet = WalletService.get_or_create_wallet(request.user)
+                    return Response({
+                        'success': True,
+                        'data': {
+                            'game_id': str(game.id),
+                            'round_id': round_id or str(game.id),
+                            'valid': True,
+                            'already_settled': True,
+                            'winning_amount': float(game.winning_amount),
+                            'pot_amount': float(game.pot_amount),
+                            'wallet_balance': float(wallet.available_coins),
+                        },
+                    }, status=status.HTTP_200_OK)
                 return Response(
-                    {'success': False, 'message': 'This Rummy round has already been settled.'},
+                    {
+                        'success': False,
+                        'code': 'ROUND_ALREADY_SETTLED',
+                        'message': 'This Rummy round has already been settled.',
+                    },
                     status=status.HTTP_409_CONFLICT,
                 )
             validation, error = _validate_declaration_payload(request, game)

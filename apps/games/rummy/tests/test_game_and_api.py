@@ -442,4 +442,72 @@ class RummyEndToEndTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.available_coins, Decimal('1085.00'))
 
+    def test_declare_action_idempotent_for_winner_and_409_after_forfeit(self):
+        join = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '100', 'round_id': 'RUMMY-DECL-IDEMP-1'},
+            format='json',
+        )
+        self.assertEqual(join.status_code, 200)
+        game_id = join.data['data']['game_id']
+
+        valid_groups = [
+            ['A_SPADES', '2_SPADES', '3_SPADES'],
+            ['4_HEARTS', '5_HEARTS', '6_HEARTS'],
+            ['7_DIAMONDS', '8_DIAMONDS', '9_DIAMONDS'],
+            ['K_SPADES', 'K_HEARTS', 'K_CLUBS', 'K_DIAMONDS'],
+        ]
+        first = self.c1.post(
+            '/api/rummy/table/action/',
+            {
+                'game_id': game_id,
+                'action': 'declare',
+                'groups': valid_groups,
+                'wild_joker': '2_CLUBS',
+            },
+            format='json',
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first.data['data']['valid'])
+        balance_after_win = Decimal(str(first.data['data']['wallet_balance']))
+
+        # Replay/concurrent declare by the same winner succeeds idempotently without double payout.
+        replay = self.c1.post(
+            '/api/rummy/table/action/',
+            {
+                'game_id': game_id,
+                'action': 'declare',
+                'groups': valid_groups,
+                'wild_joker': '2_CLUBS',
+            },
+            format='json',
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.data['data']['already_settled'])
+        self.assertEqual(Decimal(str(replay.data['data']['wallet_balance'])), balance_after_win)
+
+        # New buy-in after a forfeit creates a fresh game session.
+        second_join = self.c1.post(
+            '/api/rummy/table/buy-in/',
+            {'bet_amount': '50', 'round_id': 'RUMMY-DECL-IDEMP-2', 'previous_game_id': game_id},
+            format='json',
+        )
+        self.assertEqual(second_join.status_code, 200)
+        second_game_id = second_join.data['data']['game_id']
+        self.assertNotEqual(second_game_id, game_id)
+
+        self.c1.post('/api/rummy/table/action/', {'game_id': second_game_id, 'action': 'forfeit'}, format='json')
+        after_forfeit = self.c1.post(
+            '/api/rummy/table/action/',
+            {
+                'game_id': second_game_id,
+                'action': 'declare',
+                'groups': valid_groups,
+                'wild_joker': '2_CLUBS',
+            },
+            format='json',
+        )
+        self.assertEqual(after_forfeit.status_code, 409)
+        self.assertEqual(after_forfeit.data['code'], 'ROUND_ALREADY_SETTLED')
+
 
