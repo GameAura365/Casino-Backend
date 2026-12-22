@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.games.rummy.constants import WS_EVENT_GAME_COMPLETED, WS_EVENT_WALLET_UPDATED
 from apps.games.rummy.models import RummyGameSession, RummyPlayerGame, RummyRoom, RummyScoreboard, RummyPlayerScore
 from apps.games.rummy.repositories import RummyWalletRepository
+from apps.games.rummy.services.pattern_service import RummyPatternService
 from apps.games.rummy.services.timer_service import RummyTimerService
 from apps.games.rummy.services.ws_broadcast_service import RummyWebSocketService
 
@@ -35,6 +36,10 @@ class RummySettlementService:
             return game.result_payload
 
         RummyTimerService.stop_timer(str(game.id))
+
+        pre_payload = dict(game.result_payload or {})
+        existing_match_plan = pre_payload.get('match_plan')
+        scheduled_winner = pre_payload.get('scheduled_winner')
 
         now = timezone.now()
         total_pot = game.pot_amount
@@ -148,7 +153,16 @@ class RummySettlementService:
             },
             'all_bots_lost': all_bots_lost,
             'session_should_continue': session_should_continue,
+            'scheduled_winner': scheduled_winner,
+            'match_plan': existing_match_plan,
         }
+
+        winner_role = (
+            'USER'
+            if winner_user is not None and not getattr(winner_user, 'is_bot', False)
+            else 'BOT'
+        )
+        RummyPatternService.mark_settled(game, winner_role)
 
         game.winner = winner_user
         game.status = RummyGameSession.Status.COMPLETED
@@ -200,6 +214,10 @@ class RummySettlementService:
 
         RummyTimerService.stop_timer(str(game.id))
 
+        pre_payload = dict(game.result_payload or {})
+        existing_match_plan = pre_payload.get('match_plan')
+        scheduled_winner = pre_payload.get('scheduled_winner')
+
         now = timezone.now()
         payout = Decimal(str(payout_amount)).quantize(Decimal('0.01'))
         pot = Decimal(str(total_pot)).quantize(Decimal('0.01'))
@@ -239,7 +257,11 @@ class RummySettlementService:
             'split': True,
             'game_id': str(game.id),
             'declared_at': now.isoformat(),
+            'scheduled_winner': scheduled_winner,
+            'match_plan': existing_match_plan,
         }
+
+        RummyPatternService.mark_settled(game, 'USER')
 
         game.pot_amount = pot
         game.winner = participant_user

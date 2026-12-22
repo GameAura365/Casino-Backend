@@ -20,7 +20,7 @@ from apps.games.rummy.serializers import (
     StartGameSerializer,
     StartNextGameSerializer,
 )
-from apps.games.rummy.services import RummyGameService
+from apps.games.rummy.services import RummyGameService, RummyPatternService
 from .base import RummyBaseAPIView
 
 
@@ -140,4 +140,19 @@ class RummyGameResultView(RummyBaseAPIView):
             raise InvalidGameStateError("Query parameter 'game_id' is required.")
         data = RummyGameService.get_result(game_id=game_id, user=request.user)
         return Response({'success': True, 'data': data}, status=status.HTTP_200_OK)
+
+
+class RummyMatchPlanView(RummyBaseAPIView):
+    """GET /api/rummy/match-plan/ - Inspect the Rummy 2-BOT-1-USER win schedule."""
+
+    def get(self, request):
+        from apps.games.rummy.repositories import RummyGameRepository
+
+        game_id = request.query_params.get('game_id')
+        if game_id:
+            game = RummyGameRepository.get_session(game_id)
+            plan = RummyPatternService.get_round_plan(game)
+        else:
+            plan = RummyPatternService.preview_next_plan()
+        return Response({'success': True, 'data': plan}, status=status.HTTP_200_OK)
 

@@ -11,6 +11,7 @@ from .views import (
     RummyDropGameView,
     RummyGameResultView,
     RummyGameStatusView,
+    RummyMatchPlanView,
     RummyJoinRoomView,
     RummyLeaveRoomView,
     RummyRoomListView,
@@ -47,5 +48,6 @@ urlpatterns = [
     path('table/check-declare/', RummyTableCheckDeclareView.as_view(), name='table-check-declare'),
     path('table/settle-win/', RummyTableSettleWinView.as_view(), name='table-settle-win'),
     path('table/action/', RummyTableActionView.as_view(), name='table-action'),
+    path('match-plan/', RummyMatchPlanView.as_view(), name='match-plan'),
 ]
 

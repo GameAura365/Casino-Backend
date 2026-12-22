@@ -25,6 +25,7 @@ from apps.games.rummy.exceptions import (
 from apps.games.rummy.models import RummyGameSession, RummyPlayerGame, RummyRoom
 from apps.games.rummy.repositories import RummyGameRepository
 from apps.games.rummy.services.deck_service import RummyDeckService
+from apps.games.rummy.services.pattern_service import RummyPatternService
 from apps.games.rummy.services.redis_state_service import RummyRedisService
 from apps.games.rummy.services.settlement_service import RummySettlementService
 from apps.games.rummy.services.timer_service import RummyTimerService
@@ -128,6 +129,11 @@ class RummyGameService:
         room.save(update_fields=['status', 'updated_at'])
 
         cls._sync_redis_state(game, players)
+        match_plan = RummyPatternService.assign_round_plan(
+            game,
+            user=user,
+            bet_amount=game.pot_amount,
+        )
         turn_seconds = game.room.turn_seconds
         RummyTimerService.start_turn_timer(str(game.id), first_player.user_id, turn_seconds)
 
@@ -140,6 +146,8 @@ class RummyGameService:
             'current_turn': first_player.user_id,
             'turn_seconds': turn_seconds,
             'pot_amount': str(game.pot_amount),
+            'scheduled_winner': match_plan.get('scheduled_winner'),
+            'match_plan': match_plan,
         }
         RummyWebSocketService.broadcast_room(str(game.room_id), WS_EVENT_GAME_STARTED, start_payload)
         RummyWebSocketService.broadcast_game(str(game.id), WS_EVENT_GAME_STARTED, start_payload)
@@ -535,6 +543,8 @@ class RummyGameService:
             'my_has_drawn': my_player.has_drawn if my_player else False,
             'my_score': my_player.score if my_player else 0,
             'my_status': my_player.status if my_player else None,
+            'scheduled_winner': RummyPatternService.get_round_plan(game).get('scheduled_winner'),
+            'match_plan': RummyPatternService.get_round_plan(game),
             'result': game.result_payload if game.status == RummyGameSession.Status.COMPLETED else None,
             'players': [
                 {

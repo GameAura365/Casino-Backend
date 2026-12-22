@@ -154,9 +154,10 @@ API_SECTIONS = {
     },
     'rummy': {
         'title': 'Rummy APIs',
-        'description': 'Rummy rooms, buy-in, draw/discard/declare actions, and wallet.',
+        'description': 'Rummy rooms, buy-in, draw/discard/declare actions, 2-BOT-1-USER match plan, and wallet.',
         'endpoints': [
             'GET /api/rummy/rooms/',
+            'GET /api/rummy/match-plan/',
             'POST /api/rummy/table/buy-in/',
             'POST /api/rummy/table/action/',
             'POST /api/rummy/table/check-declare/',

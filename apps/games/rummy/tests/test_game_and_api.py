@@ -510,4 +510,70 @@ class RummyEndToEndTests(TestCase):
         self.assertEqual(after_forfeit.status_code, 409)
         self.assertEqual(after_forfeit.data['code'], 'ROUND_ALREADY_SETTLED')
 
+    def test_rummy_2_bot_1_user_match_plan_cycle_and_bot_declare(self):
+        valid_groups = [
+            ['A_SPADES', '2_SPADES', '3_SPADES'],
+            ['4_HEARTS', '5_HEARTS', '6_HEARTS'],
+            ['7_DIAMONDS', '8_DIAMONDS', '9_DIAMONDS'],
+            ['K_SPADES', 'K_HEARTS', 'K_CLUBS', 'K_DIAMONDS'],
+        ]
+        wallet = WalletService.get_or_create_wallet(self.p1)
+        wallet.available_coins = Decimal('5000.00')
+        wallet.save(update_fields=['available_coins', 'updated_at'])
+
+        expected_cycle = ['BOT', 'BOT', 'USER', 'BOT', 'BOT', 'USER']
+        observed = []
+
+        for idx, expected_winner in enumerate(expected_cycle, start=1):
+            buy_in = self.c1.post(
+                '/api/rummy/table/buy-in/',
+                {'bet_amount': '100', 'round_id': f'RUMMY-CYCLE-{idx}'},
+                format='json',
+            )
+            self.assertEqual(buy_in.status_code, 200)
+            data = buy_in.data['data']
+            game_id = data['game_id']
+            observed.append(data['scheduled_winner'])
+            self.assertEqual(data['match_plan']['rule'], '2_BOT_1_USER')
+            self.assertEqual(data['match_plan']['cycle_length'], 3)
+
+            # Idempotent retry & status/match-plan lookup must keep the exact same round plan.
+            retry = self.c1.post(
+                '/api/rummy/table/buy-in/',
+                {'bet_amount': '100', 'round_id': f'RUMMY-CYCLE-{idx}'},
+                format='json',
+            )
+            self.assertEqual(retry.status_code, 200)
+            self.assertEqual(retry.data['data']['game_id'], game_id)
+            self.assertEqual(retry.data['data']['match_plan']['pattern_round'], data['match_plan']['pattern_round'])
+
+            plan_res = self.c1.get(f'/api/rummy/match-plan/?game_id={game_id}')
+            self.assertEqual(plan_res.status_code, 200)
+            self.assertEqual(plan_res.data['data']['scheduled_winner'], expected_winner)
+
+            if expected_winner == 'BOT':
+                bot_res = self.c1.post(
+                    '/api/rummy/table/action/',
+                    {'game_id': game_id, 'action': 'bot_declare'},
+                    format='json',
+                )
+                self.assertEqual(bot_res.status_code, 200)
+                self.assertEqual(bot_res.data['data']['winner'], 'bot')
+                self.assertTrue(bot_res.data['data']['settled'])
+            else:
+                user_res = self.c1.post(
+                    '/api/rummy/table/action/',
+                    {
+                        'game_id': game_id,
+                        'action': 'declare',
+                        'groups': valid_groups,
+                        'wild_joker': '2_CLUBS',
+                    },
+                    format='json',
+                )
+                self.assertEqual(user_res.status_code, 200)
+                self.assertTrue(user_res.data['data']['valid'])
+
+        self.assertEqual(observed, expected_cycle)
+
 

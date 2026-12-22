@@ -1,6 +1,6 @@
 """
 Unified Game Result Control Service:
-1. 10-Round Bot/User Win Pattern:
+1. Default 10-Round Bot/User Win Pattern:
    Round 1: BOT
    Round 2: USER
    Round 3: USER
@@ -13,10 +13,16 @@ Unified Game Result Control Service:
    Round 10: BOT
    (Repeats every 10 rounds)
 
-2. 15-Second Admin Result Override Window:
+2. Rummy-Only 3-Round Bot/User Win Pattern (2 times BOT win, 1 time USER win):
+   Round 1: BOT
+   Round 2: BOT
+   Round 3: USER
+   (Repeats every 3 rounds)
+
+3. 15-Second Admin Result Override Window:
    When a user places a bet / clicks Deal Now, a 15-second window opens.
    Admin can declare the winning side via /api/admin/live-rounds/declare/.
-   If Admin declared a result, that result is used; otherwise the 10-round pattern applies.
+   If Admin declared a result, that result is used; otherwise the configured pattern applies.
 """
 import logging
 import random
@@ -34,6 +40,13 @@ ROUND_WIN_PATTERN: Tuple[str, ...] = (
     'BOT', 'USER', 'USER', 'BOT', 'BOT',
     'BOT', 'USER', 'USER', 'BOT', 'BOT',
 )
+
+# Rummy-only pattern: 2 times BOT win, 1 time USER win (repeats every 3 rounds).
+RUMMY_WIN_PATTERN: Tuple[str, ...] = ('BOT', 'BOT', 'USER')
+
+GAME_WIN_PATTERNS = {
+    'RUMMY': RUMMY_WIN_PATTERN,
+}
 
 ADMIN_WINDOW_SECONDS = 15
 
@@ -129,22 +142,39 @@ class GameResultControlService:
         return obj
 
     @classmethod
+    def get_win_pattern(cls, game_type: str) -> Tuple[str, ...]:
+        """Return the configured Bot/User win cycle for ``game_type``."""
+        gt = (game_type or '').strip().upper()
+        return GAME_WIN_PATTERNS.get(gt, ROUND_WIN_PATTERN)
+
+    @classmethod
+    def peek_next_pattern_outcome(cls, game_type: str) -> Tuple[str, int]:
+        """Return the next ('BOT'|'USER', 1-based round_number) without incrementing."""
+        gt = game_type.strip().upper()
+        pattern = cls.get_win_pattern(gt)
+        counter = GamePatternCounter.objects.filter(game_type=gt).first()
+        current_count = counter.round_counter if counter else 0
+        idx = current_count % len(pattern)
+        return pattern[idx], current_count + 1
+
+    @classmethod
     @transaction.atomic
     def next_pattern_outcome(cls, game_type: str) -> Tuple[str, int]:
-        """Advance and return ('BOT'|'USER', 1-based round_number) for the 10-round cycle."""
+        """Advance and return ('BOT'|'USER', 1-based round_number) for the game's win cycle."""
         gt = game_type.strip().upper()
+        pattern = cls.get_win_pattern(gt)
         counter, _ = GamePatternCounter.objects.select_for_update().get_or_create(
             game_type=gt,
             defaults={'round_counter': 0},
         )
-        idx = counter.round_counter % len(ROUND_WIN_PATTERN)
-        outcome = ROUND_WIN_PATTERN[idx]
+        idx = counter.round_counter % len(pattern)
+        outcome = pattern[idx]
         counter.round_counter += 1
         counter.save(update_fields=['round_counter', 'updated_at'])
         cycle_round = idx + 1
         logger.info(
-            "[GAME-PATTERN] game=%s round=%d/10 winner=%s (total_rounds=%d)",
-            gt, cycle_round, outcome, counter.round_counter,
+            "[GAME-PATTERN] game=%s round=%d/%d winner=%s (total_rounds=%d)",
+            gt, cycle_round, len(pattern), outcome, counter.round_counter,
         )
         return outcome, counter.round_counter
 

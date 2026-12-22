@@ -6,6 +6,7 @@ from .timer_service import RummyTimerService
 from .settlement_service import RummySettlementService
 from .room_service import RummyRoomService
 from .game_service import RummyGameService
+from .pattern_service import RummyPatternService
 
 __all__ = [
     'RummyDeckService',
@@ -16,5 +17,6 @@ __all__ = [
     'RummySettlementService',
     'RummyRoomService',
     'RummyGameService',
+    'RummyPatternService',
 ]
 

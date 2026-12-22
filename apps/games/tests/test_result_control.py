@@ -40,6 +40,14 @@ class ResultControlTests(TestCase):
         self.assertEqual(GameResultControlService.next_pattern_outcome('DRAGON_TIGER')[0], 'BOT')
         self.assertEqual(GameResultControlService.next_pattern_outcome('DRAGON_TIGER')[0], 'USER')
 
+    def test_rummy_only_2_bot_1_user_pattern_cycle(self):
+        expected = ['BOT', 'BOT', 'USER', 'BOT', 'BOT', 'USER', 'BOT', 'BOT', 'USER']
+        actual = [GameResultControlService.next_pattern_outcome('RUMMY')[0] for _ in range(9)]
+        self.assertEqual(actual, expected)
+        # Other games remain on the 10-round pattern unaffected by RUMMY
+        self.assertEqual(GameResultControlService.next_pattern_outcome('LUCKY_7')[0], 'BOT')
+        self.assertEqual(GameResultControlService.next_pattern_outcome('LUCKY_7')[0], 'USER')
+
     def test_admin_15s_override_controls_game_result(self):
         # Player creates an Andar Bahar round selecting ANDHRA
         created = AndhraBharService.create_game(

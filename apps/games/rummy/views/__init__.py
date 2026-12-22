@@ -9,6 +9,7 @@ from .game_views import (
     RummyDropGameView,
     RummyGameStatusView,
     RummyGameResultView,
+    RummyMatchPlanView,
 )
 from .wallet_views import (
     RummyWalletBalanceView,
@@ -33,6 +34,7 @@ __all__ = [
     'RummyDropGameView',
     'RummyGameStatusView',
     'RummyGameResultView',
+    'RummyMatchPlanView',
     'RummyWalletBalanceView',
     'RummyWalletHistoryView',
     'RummyTableBuyInView',

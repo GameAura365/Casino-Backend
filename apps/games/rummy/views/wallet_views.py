@@ -25,6 +25,7 @@ from apps.games.rummy.repositories import (
 )
 from apps.games.rummy.serializers import RummyWalletTransactionSerializer
 from apps.games.rummy.services import (
+    RummyPatternService,
     RummyRoomService,
     RummySettlementService,
     RummyValidatorService,
@@ -92,6 +93,7 @@ def _table_payload(game: RummyGameSession, players) -> dict:
     bot_seats_count = max(1, (game.room.max_players or 6) - len(players)) if len(players) == 1 else 0
     total_seated = len(players) + bot_seats_count
     effective_pot, _, prize_pool = _effective_table_pot_and_prize(game, players)
+    match_plan = RummyPatternService.get_round_plan(game)
     return {
         'game_id': str(game.id),
         'room_id': str(game.room_id),
@@ -107,6 +109,8 @@ def _table_payload(game: RummyGameSession, players) -> dict:
         'max_players': game.room.max_players,
         # Ready only when at least 2 total players (human + >=1 bot or >=2 humans) sit at table.
         'ready': total_seated >= 2 and len(players) >= 1,
+        'scheduled_winner': match_plan.get('scheduled_winner'),
+        'match_plan': match_plan,
         'players': [
             {
                 'user_id': p.user_id,
@@ -300,6 +304,7 @@ class RummyTableBuyInView(RummyBaseAPIView):
         )
         if existing:
             game = existing.game
+            RummyPatternService.assign_round_plan(game, user=req_user, bet_amount=existing.bet_amount)
             players = RummyGameRepository.get_players(game)
             wallet = WalletService.get_or_create_wallet(req_user)
             return Response({
@@ -333,6 +338,7 @@ class RummyTableBuyInView(RummyBaseAPIView):
             }, status=getattr(exc, 'http_status', status.HTTP_400_BAD_REQUEST))
 
         game = RummyGameRepository.get_session(result['game_id'])
+        RummyPatternService.assign_round_plan(game, user=req_user, bet_amount=amount)
         players = RummyGameRepository.get_players(game)
         wallet = WalletService.get_or_create_wallet(req_user)
         return Response({
@@ -479,7 +485,16 @@ class RummyTableActionView(RummyBaseAPIView):
       coins move.
     """
 
-    ALLOWED_ACTIONS = {'draw_closed', 'draw_open', 'discard', 'declare', 'drop', 'forfeit', 'split'}
+    ALLOWED_ACTIONS = {
+        'draw_closed',
+        'draw_open',
+        'discard',
+        'declare',
+        'bot_declare',
+        'drop',
+        'forfeit',
+        'split',
+    }
 
     def post(self, request):
         action = str(request.data.get('action') or '').strip().lower()
@@ -500,6 +515,61 @@ class RummyTableActionView(RummyBaseAPIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        if action == 'bot_declare':
+            plan = RummyPatternService.get_round_plan(game)
+            bot_key = str(request.data.get('bot') or plan.get('bot') or 'chirag').strip()
+            if game.status == RummyGameSession.Status.COMPLETED or game.is_settled:
+                if game.winner_id is None:
+                    wallet = WalletService.get_or_create_wallet(request.user)
+                    return Response({
+                        'success': True,
+                        'data': {
+                            'game_id': str(game.id),
+                            'round_id': round_id or str(game.id),
+                            'action': 'bot_declare',
+                            'winner': 'bot',
+                            'bot': bot_key,
+                            'settled': True,
+                            'already_settled': True,
+                            'scheduled_winner': plan.get('scheduled_winner'),
+                            'match_plan': plan,
+                            'wallet_balance': float(wallet.available_coins),
+                        },
+                    }, status=status.HTTP_200_OK)
+                return Response(
+                    {
+                        'success': False,
+                        'code': 'ROUND_ALREADY_SETTLED',
+                        'message': 'This Rummy round has already been settled.',
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            player.status = RummyPlayerGame.Status.LOST
+            player.save(update_fields=['status'])
+            RummySettlementService.settle_game(game.id, None)
+            game.refresh_from_db()
+            payload = dict(game.result_payload or {})
+            payload['bot_winner'] = bot_key
+            game.result_payload = payload
+            game.save(update_fields=['result_payload', 'updated_at'])
+
+            wallet = WalletService.get_or_create_wallet(request.user)
+            return Response({
+                'success': True,
+                'data': {
+                    'game_id': str(game.id),
+                    'round_id': round_id or str(game.id),
+                    'action': 'bot_declare',
+                    'winner': 'bot',
+                    'bot': bot_key,
+                    'settled': True,
+                    'scheduled_winner': plan.get('scheduled_winner'),
+                    'match_plan': plan,
+                    'wallet_balance': float(wallet.available_coins),
+                },
+            }, status=status.HTTP_200_OK)
+
         if action in ('forfeit', 'drop'):
             # Dropping / forfeiting / invalid declaration ends the round with no
             # payout and closes the session so no single player stays dangling.
@@ -509,6 +579,7 @@ class RummyTableActionView(RummyBaseAPIView):
             if not game.is_settled:
                 RummySettlementService.settle_game(game.id, None)
                 game.refresh_from_db()
+            plan = RummyPatternService.get_round_plan(game)
             wallet = WalletService.get_or_create_wallet(request.user)
             return Response({
                 'success': True,
@@ -517,6 +588,8 @@ class RummyTableActionView(RummyBaseAPIView):
                     'round_id': round_id or str(game.id),
                     'action': action,
                     'settled': True,
+                    'scheduled_winner': plan.get('scheduled_winner'),
+                    'match_plan': plan,
                     'wallet_balance': float(wallet.available_coins),
                 },
             }, status=status.HTTP_200_OK)
