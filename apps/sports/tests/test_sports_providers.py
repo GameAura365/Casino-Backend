@@ -85,6 +85,7 @@ class SportsProvidersTests(TestCase):
             self.assertEqual(settlement['winnerName'], 'India')
             self.assertFalse(settlement['isVoid'])
 
+    @override_settings(BETFAIR_VENDOR_ENABLED=False)
     def test_football_and_tennis_return_clean_unavailable_without_fake_data(self):
         self.assertFalse(FootballProviderService.is_configured())
         self.assertFalse(TennisProviderService.is_configured())

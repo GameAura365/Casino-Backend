@@ -443,7 +443,7 @@ LOGGING = {
     },
 }
 
-# Cricket Database REST API (https://cricketdatabase.com/ - Cricket only)
+# Cricket Database REST API (https://cricketdatabase.com/ - Cricket optional supplement)
 CRICKET_DATABASE_API_BASE_URL = os.getenv(
     'CRICKET_DATABASE_API_BASE_URL',
     'https://api.cricketdatabase.com/v1',
@@ -451,6 +451,19 @@ CRICKET_DATABASE_API_BASE_URL = os.getenv(
 CRICKET_DATABASE_API_KEY = os.getenv('CRICKET_DATABASE_API_KEY', '').strip()
 CRICKET_DATABASE_TIMEOUT_SECONDS = max(3, int(os.getenv('CRICKET_DATABASE_TIMEOUT_SECONDS', '10')))
 CRICKET_DATABASE_CACHE_SECONDS = max(30, int(os.getenv('CRICKET_DATABASE_CACHE_SECONDS', '180')))
+
+# Betfair Vendor Sports & Racing API (https://vendorapi.tresting.com/v3/)
+BETFAIR_VENDOR_ENABLED = os.getenv('BETFAIR_VENDOR_ENABLED', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+BETFAIR_VENDOR_API_BASE_URL = os.getenv(
+    'BETFAIR_VENDOR_API_BASE_URL',
+    'https://vendorapi.tresting.com/v3',
+).strip().rstrip('/')
+BETFAIR_VENDOR_API_TOKEN = os.getenv('BETFAIR_VENDOR_API_TOKEN', '').strip()
+BETFAIR_VENDOR_TIMEOUT_SECONDS = max(3, int(os.getenv('BETFAIR_VENDOR_TIMEOUT_SECONDS', '10')))
+BETFAIR_VENDOR_CACHE_SECONDS = max(5, int(os.getenv('BETFAIR_VENDOR_CACHE_SECONDS', '60')))
+BETFAIR_VENDOR_ODDS_CACHE_SECONDS = max(2, int(os.getenv('BETFAIR_VENDOR_ODDS_CACHE_SECONDS', '10')))
+BETFAIR_VENDOR_FORCE_IPV4 = os.getenv('BETFAIR_VENDOR_FORCE_IPV4', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+SPORTS_CRICKET_PROVIDER = os.getenv('SPORTS_CRICKET_PROVIDER', 'betfair_vendor').strip().lower()
 
 
 

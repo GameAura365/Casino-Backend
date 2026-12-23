@@ -92,6 +92,9 @@ class SportsBettingAndSettlementTests(TestCase):
         self.assertEqual(place.data['data']['wallet']['available_coins'], 900.0)
 
         with patch(
+            'apps.sports.services.betting_service.BetfairVendorClient.get_betfair_results',
+            return_value=[],
+        ), patch(
             'apps.sports.services.betting_service.CricketDatabaseService.get_match_result_for_settlement',
             return_value={
                 'completed': True,

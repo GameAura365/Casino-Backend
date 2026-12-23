@@ -8,6 +8,8 @@ class SportsEvent(models.Model):
         CRICKET = 'cricket', 'Cricket'
         FOOTBALL = 'football', 'Football'
         TENNIS = 'tennis', 'Tennis'
+        HORSE_RACING = 'horse-racing', 'Horse Racing'
+        GREYHOUND = 'greyhound', 'Greyhound'
 
     class EventStatus(models.TextChoices):
         LIVE = 'live', 'Live'

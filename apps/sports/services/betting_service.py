@@ -21,12 +21,13 @@ from apps.wallets.services import (
     WalletService,
 )
 
+from .betfair_vendor_client import BetfairVendorClient, BetfairVendorError
 from .cricket_service import CricketDatabaseService
 
 logger = logging.getLogger('apps.sports')
 
 TWO_DP = Decimal('0.01')
-VALID_SPORTS = {'cricket', 'football', 'tennis'}
+VALID_SPORTS = {'cricket', 'football', 'tennis', 'horse-racing', 'greyhound'}
 
 
 class SportsBetError(Exception):
@@ -55,9 +56,13 @@ def _to_decimal(raw_val: Any, field_name: str) -> Decimal:
 
 
 def _normalize_sport(raw_sport: str) -> str:
-    s = str(raw_sport or 'cricket').strip().lower()
+    s = str(raw_sport or 'cricket').strip().lower().replace('_', '-')
     if s == 'soccer':
         s = 'football'
+    elif s in ('horseracing', 'horse'):
+        s = 'horse-racing'
+    elif s in ('greyhounds', 'greyhound-racing'):
+        s = 'greyhound'
     if s not in VALID_SPORTS:
         raise SportsBetError(f"Unsupported sport '{s}'.", code='INVALID_SPORT', status_code=400)
     return s
@@ -262,17 +267,78 @@ class SportsBettingService:
         won = selection_matched if bet.bet_side == SportsBet.BetSide.BACK else (not selection_matched)
         return won, False, winner_name, result_text or f'Winner: {winner_name}'
 
+    @staticmethod
+    def _evaluate_betfair_outcome(
+        bet: SportsBet,
+        result_item: Dict[str, Any],
+    ) -> Tuple[Optional[bool], bool, str, str]:
+        if result_item.get('isRefund'):
+            return None, True, '', 'Market Void / Refunded'
+        winner_id = str(result_item.get('winnerSelectionId') or '').strip()
+        if not winner_id:
+            return None, False, '', ''
+        selection_matched = str(bet.selection_id).strip() == winner_id
+        won = selection_matched if bet.bet_side == SportsBet.BetSide.BACK else (not selection_matched)
+        return won, False, winner_id, f'Winner Selection: {winner_id}'
+
+    @staticmethod
+    def _evaluate_fancy_outcome(
+        bet: SportsBet,
+        fancy_item: Dict[str, Any],
+    ) -> Tuple[Optional[bool], bool, str, str]:
+        if fancy_item.get('isCancel'):
+            return None, True, '', f"Cancelled: {fancy_item.get('fancyName') or bet.runner_name}"
+        if not fancy_item.get('isDeclare'):
+            return None, False, '', ''
+        decision_raw = fancy_item.get('decisionRun')
+        if decision_raw in (None, ''):
+            return None, False, '', ''
+        try:
+            decision_run = Decimal(str(decision_raw))
+        except (InvalidOperation, ValueError):
+            return None, False, '', ''
+        line = bet.line_value if bet.line_value is not None else Decimal('0')
+        won = (decision_run >= line) if bet.bet_side == SportsBet.BetSide.BACK else (decision_run < line)
+        return won, False, str(decision_run), f'Declared Run: {decision_run} (Line: {line})'
+
     @classmethod
     def sync_and_settle_user_bets(cls, user, *, refresh: bool = True) -> Dict[str, Any]:
         pending = list(SportsBet.objects.filter(user=user, status=SportsBet.BetStatus.PENDING))
         newly_settled: List[SportsBet] = []
 
         if pending:
+            standard_market_ids = sorted({
+                b.market_id
+                for b in pending
+                if b.market_type in (SportsBet.MarketType.MATCH_ODDS, SportsBet.MarketType.BOOKMAKER)
+            })
+            results_by_market: Dict[str, Dict[str, Any]] = {}
+            if standard_market_ids and BetfairVendorClient.get_config().get('enabled', True):
+                try:
+                    for r in BetfairVendorClient.get_betfair_results(standard_market_ids, refresh=refresh):
+                        if r.get('marketId'):
+                            results_by_market[str(r['marketId'])] = r
+                except BetfairVendorError as exc:
+                    logger.info('Skipping betfairResults auto-settle check: %s', exc.message)
+
+            fancy_event_ids = sorted({
+                b.event_id for b in pending if b.market_type == SportsBet.MarketType.FANCY
+            })
+            fancy_by_event: Dict[str, List[Dict[str, Any]]] = {}
+            if fancy_event_ids and BetfairVendorClient.get_config().get('enabled', True):
+                for eid in fancy_event_ids:
+                    try:
+                        fancy_by_event[eid] = BetfairVendorClient.get_fancy_result(eid, refresh=refresh)
+                    except BetfairVendorError as exc:
+                        logger.info('Skipping fancyResult auto-settle check for event=%s: %s', eid, exc.message)
+
+            # Optional Cricket Database fallback when a Cricket bet is still unsettled and key is present.
             cricket_event_ids = sorted({
                 b.event_id
                 for b in pending
                 if b.sport == SportsEvent.SportType.CRICKET
                 and b.market_type in (SportsBet.MarketType.MATCH_ODDS, SportsBet.MarketType.BOOKMAKER)
+                and str(b.market_id) not in results_by_market
             })
             cricket_results: Dict[str, Dict[str, Any]] = {}
             for eid in cricket_event_ids:
@@ -281,12 +347,24 @@ class SportsBettingService:
                     cricket_results[eid] = res_info
 
             for bet in pending:
-                if bet.sport != SportsEvent.SportType.CRICKET:
-                    continue
-                res_info = cricket_results.get(bet.event_id)
-                if not res_info:
-                    continue
-                won, is_void, winner_sel, summary = cls._evaluate_cricket_database_outcome(bet, res_info)
+                outcome: Tuple[Optional[bool], bool, str, str] = (None, False, '', '')
+                if bet.market_type in (SportsBet.MarketType.MATCH_ODDS, SportsBet.MarketType.BOOKMAKER):
+                    res_item = results_by_market.get(str(bet.market_id))
+                    if res_item:
+                        outcome = cls._evaluate_betfair_outcome(bet, res_item)
+                    elif bet.sport == SportsEvent.SportType.CRICKET and bet.event_id in cricket_results:
+                        outcome = cls._evaluate_cricket_database_outcome(bet, cricket_results[bet.event_id])
+                else:
+                    for fr in fancy_by_event.get(bet.event_id, []):
+                        fr_sel = str(fr.get('selectionId') or '').strip()
+                        fr_name = str(fr.get('fancyName') or '').strip().lower()
+                        if (fr_sel and fr_sel == str(bet.selection_id).strip()) or (
+                            fr_name and fr_name == bet.runner_name.strip().lower()
+                        ):
+                            outcome = cls._evaluate_fancy_outcome(bet, fr)
+                            break
+
+                won, is_void, winner_sel, summary = outcome
                 if is_void or won is not None:
                     settled = cls._apply_settlement(
                         bet.id,
