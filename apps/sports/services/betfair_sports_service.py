@@ -284,13 +284,16 @@ class BetfairSportsService:
                 bf = BetfairVendorClient.get_bookmaker_fancy(event_id, refresh=refresh)
                 bookmaker = bf.get('bookmaker', [])
                 fancy = bf.get('fancy', [])
-            except BetfairVendorError as exc:
-                warnings.append(f'bookmakerFancy unavailable: {exc.message}')
+            except BetfairVendorError:
+                # Some upcoming/outright markets do not publish bookmaker/fancy feeds yet.
+                bookmaker = []
+                fancy = []
 
             try:
                 fancy_results = BetfairVendorClient.get_fancy_result(event_id, refresh=refresh)
-            except BetfairVendorError as exc:
-                warnings.append(f'fancyResult unavailable: {exc.message}')
+            except BetfairVendorError:
+                # Vendor returns HTTP 400 when no fancy outcomes have been declared yet.
+                fancy_results = []
 
         open_date = primary.get('openDate') or primary.get('marketStartTime')
         status_val = _derive_match_status(
