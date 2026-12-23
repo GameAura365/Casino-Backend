@@ -475,6 +475,9 @@ class SportsEventStreamView(APIView):
         region = str(request.query_params.get('region') or '').strip()
         device = str(request.query_params.get('device') or 'DESKTOP').strip()
         dma = str(request.query_params.get('dma') or '').strip()
+        sport = str(request.query_params.get('sport') or '').strip()
+        event_name = str(request.query_params.get('event_name') or request.query_params.get('eventName') or '').strip()
+        tournament = str(request.query_params.get('tournament') or '').strip()
         try:
             stream_payload = VideoStreamingService.get_authorized_stream(
                 event_id=event_id,
@@ -482,6 +485,9 @@ class SportsEventStreamView(APIView):
                 region=region,
                 device=device,
                 dma=dma,
+                sport=sport,
+                event_name=event_name,
+                tournament=tournament,
             )
         except VideoStreamingError as exc:
             logger.info(

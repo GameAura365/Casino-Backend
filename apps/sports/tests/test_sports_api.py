@@ -1,9 +1,9 @@
-"""Tests for Sports Events & Provider-Agnostic Streaming APIs."""
+"""Tests for Sports Events & TVScore Live Streaming APIs."""
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -57,7 +57,9 @@ class SportsVideoApiTests(TestCase):
         resp_all = self.client.get('/api/sports/events/')
         self.assertEqual(resp_all.status_code, status.HTTP_200_OK)
         self.assertEqual(resp_all.data['data']['count'], 3)
-        self.assertEqual(resp_all.data['data']['streamConfig']['provider'], 'unconfigured')
+        self.assertTrue(resp_all.data['data']['streamConfig']['enabled'])
+        self.assertEqual(resp_all.data['data']['streamConfig']['provider'], 'tvscore')
+        self.assertEqual(resp_all.data['data']['streamConfig']['streamFormat'], 'iframe')
 
         resp_cricket = self.client.get('/api/sports/events/?sport=cricket&status=live')
         self.assertEqual(resp_cricket.status_code, status.HTTP_200_OK)
@@ -78,6 +80,32 @@ class SportsVideoApiTests(TestCase):
         unauth = self.client.get('/api/sports/events/1300290721/stream/')
         self.assertEqual(unauth.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    def test_stream_enabled_returns_tvscore_iframe_and_auto_registers(self):
+        self.client.force_authenticate(user=self.player)
+        ok = self.client.get('/api/sports/events/1300290721/stream/')
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+        payload = ok.data['data']
+        self.assertEqual(payload['provider'], 'tvscore')
+        self.assertEqual(payload['streamFormat'], 'iframe')
+        self.assertEqual(payload['streamStatus'], 'AVAILABLE')
+        self.assertEqual(payload['streamUrl'], 'https://tv.tvscore.live/1300290721')
+        self.assertEqual(
+            StreamingSession.objects.filter(
+                event=self.cricket_live,
+                stream_status=StreamingSession.StreamStatus.AVAILABLE,
+            ).count(),
+            1,
+        )
+
+        # Auto-registers dynamic Betfair vendor event IDs cleanly
+        dyn = self.client.get(
+            '/api/sports/events/35864644/stream/?sport=cricket&eventName=Southern+Brave+v+MI+London'
+        )
+        self.assertEqual(dyn.status_code, status.HTTP_200_OK)
+        self.assertEqual(dyn.data['data']['streamUrl'], 'https://tv.tvscore.live/35864644')
+        self.assertTrue(SportsEvent.objects.filter(external_event_id='35864644').exists())
+
+    @override_settings(SPORTS_STREAMING_ENABLED=False)
     def test_stream_disabled_records_setup_required(self):
         self.client.force_authenticate(user=self.player)
         disabled = self.client.get('/api/sports/events/1300290721/stream/')

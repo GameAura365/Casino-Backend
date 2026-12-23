@@ -1,12 +1,18 @@
 """
-Provider-Agnostic Sports Events & Video Streaming Placeholder Service.
+Live Video Streaming & Sports Events Service (TVScore Live Integration).
 
-All third-party live video streaming integrations have been removed until an
-authorized video provider is explicitly configured. No fake streams are generated.
+Supports:
+- Authorized iframe live streaming via configurable base URL
+  (default: https://tv.tvscore.live/<eventId>).
+- Syncing live & upcoming events from BetfairSportsService (and CricketDatabaseService
+  when configured) into SportsEvent without blocking on provider unavailability.
+- Audit logging via StreamingSession without storing sensitive playback tokens.
 """
+from datetime import timedelta
 import re
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.cache import cache
@@ -16,7 +22,7 @@ from django.utils.dateparse import parse_datetime
 from apps.sports.models import SportsEvent, StreamingSession
 
 VALID_EVENT_ID_RE = re.compile(r'^[A-Za-z0-9:_-]{3,160}$')
-VALID_SPORTS = ('cricket', 'football', 'tennis')
+VALID_SPORTS = ('cricket', 'football', 'tennis', 'horse-racing', 'greyhound')
 VALID_STATUSES = ('live', 'upcoming', 'finished', 'cancelled')
 
 
@@ -36,42 +42,91 @@ class VideoStreamingError(Exception):
 
 
 class VideoStreamingService:
-    """Service layer for Sports Events listing & unconfigured streaming status."""
+    """Service layer for Sports Events listing & authorized TVScore live video streaming."""
 
     CACHE_SYNC_COOLDOWN_KEY = 'sports:provider_sync_cooldown:v1'
+
+    @staticmethod
+    def _split_match_teams(name: str) -> Tuple[str, str]:
+        raw = str(name or '').strip()
+        for sep in (' vs ', ' v ', ' VS ', ' V '):
+            if sep in raw:
+                left, right = raw.split(sep, 1)
+                return (left.strip()[:150] or 'Team A', right.strip()[:150] or 'Team B')
+        return (raw[:150] or 'Home', 'Away')
 
     @classmethod
     def sync_provider_events_to_db(cls, sport_filter: str = 'all') -> int:
         if 'test' in sys.argv or cache.get(cls.CACHE_SYNC_COOLDOWN_KEY):
             return 0
+
+        synced_count = 0
+        sports_to_sync: List[str] = (
+            [sport_filter]
+            if sport_filter in VALID_SPORTS
+            else ['cricket', 'football', 'tennis', 'horse-racing', 'greyhound']
+        )
+
+        # 1. Sync from Betfair Vendor service across enabled sports
+        if getattr(settings, 'BETFAIR_VENDOR_ENABLED', True):
+            from .betfair_sports_service import BetfairSportsService
+            from .betfair_vendor_client import BetfairVendorError
+
+            had_vendor_error = False
+            for sp in sports_to_sync:
+                try:
+                    feed = BetfairSportsService.get_matches(sp, status_filter='all', refresh=False)
+                except BetfairVendorError:
+                    had_vendor_error = True
+                    continue
+                for item in (feed.get('matches') or [])[:25]:
+                    ext_id = str(item.get('eventId') or '').strip()
+                    if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
+                        continue
+                    home, away = cls._split_match_teams(str(item.get('name') or ''))
+                    st = str(item.get('status') or 'upcoming').lower()
+                    status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.UPCOMING
+                    SportsEvent.objects.update_or_create(
+                        external_event_id=ext_id,
+                        defaults={
+                            'sport': sp,
+                            'tournament': str(item.get('competitionName') or '')[:200],
+                            'home_team': home,
+                            'away_team': away,
+                            'start_time': cls._parse_start_time(item.get('openDate')),
+                            'status': status_val,
+                        },
+                    )
+                    synced_count += 1
+            if had_vendor_error and synced_count == 0:
+                cache.set(cls.CACHE_SYNC_COOLDOWN_KEY, True, timeout=60)
+
+        # 2. Optional Cricket Database supplement if configured
         from .cricket_service import CricketDatabaseService, SportsProviderError
 
-        if sport_filter not in ('all', '', 'cricket') or not CricketDatabaseService.is_configured():
-            return 0
-        synced_count = 0
-        try:
-            feed = CricketDatabaseService.get_matches(refresh=False)
-        except SportsProviderError:
-            cache.set(cls.CACHE_SYNC_COOLDOWN_KEY, True, timeout=120)
-            return 0
-        for item in (feed.get('matches') or [])[:25]:
-            ext_id = str(item.get('eventId') or '').strip()
-            if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
-                continue
-            st = str(item.get('status') or 'completed').lower()
-            status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.FINISHED
-            SportsEvent.objects.update_or_create(
-                external_event_id=ext_id,
-                defaults={
-                    'sport': 'cricket',
-                    'tournament': str(item.get('competitionName') or '')[:200],
-                    'home_team': str(item.get('homeTeam') or 'Team 1')[:150],
-                    'away_team': str(item.get('awayTeam') or 'Team 2')[:150],
-                    'start_time': cls._parse_start_time(item.get('openDate')),
-                    'status': status_val,
-                },
-            )
-            synced_count += 1
+        if sport_filter in ('all', '', 'cricket') and CricketDatabaseService.is_configured():
+            try:
+                feed = CricketDatabaseService.get_matches(refresh=False)
+            except SportsProviderError:
+                feed = {}
+            for item in (feed.get('matches') or [])[:25]:
+                ext_id = str(item.get('eventId') or '').strip()
+                if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
+                    continue
+                st = str(item.get('status') or 'completed').lower()
+                status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.FINISHED
+                SportsEvent.objects.update_or_create(
+                    external_event_id=ext_id,
+                    defaults={
+                        'sport': 'cricket',
+                        'tournament': str(item.get('competitionName') or '')[:200],
+                        'home_team': str(item.get('homeTeam') or 'Team 1')[:150],
+                        'away_team': str(item.get('awayTeam') or 'Team 2')[:150],
+                        'start_time': cls._parse_start_time(item.get('openDate')),
+                        'status': status_val,
+                    },
+                )
+                synced_count += 1
         return synced_count
 
     @staticmethod
@@ -83,15 +138,36 @@ class VideoStreamingService:
 
     @staticmethod
     def is_streaming_enabled() -> bool:
-        return bool(getattr(settings, 'SPORTS_STREAMING_ENABLED', False))
+        return bool(getattr(settings, 'SPORTS_STREAMING_ENABLED', True))
 
     @staticmethod
-    def get_stream_config() -> Dict[str, Any]:
+    def get_stream_base_url() -> str:
+        return str(getattr(settings, 'SPORTS_STREAMING_BASE_URL', 'https://tv.tvscore.live') or '').strip().rstrip('/')
+
+    @classmethod
+    def get_stream_config(cls) -> Dict[str, Any]:
+        enabled = cls.is_streaming_enabled()
+        base_url = cls.get_stream_base_url()
+        provider = str(getattr(settings, 'SPORTS_STREAMING_PROVIDER', 'tvscore') or 'tvscore').strip().lower()
+        configured = bool(enabled and base_url)
         return {
-            'enabled': False,
-            'provider': 'unconfigured',
-            'providerConfigured': False,
+            'enabled': configured,
+            'provider': provider if configured else 'unconfigured',
+            'providerConfigured': configured,
+            'streamFormat': 'iframe' if configured else '',
+            'allowedEmbedOrigins': list(getattr(settings, 'SPORTS_STREAMING_ALLOWED_ORIGINS', ['https://aura365.org'])),
         }
+
+    @classmethod
+    def build_stream_url(cls, event_id: str) -> str:
+        base_url = cls.get_stream_base_url()
+        if not base_url:
+            raise VideoStreamingError(
+                'Live Video Streaming base URL is not configured.',
+                code='MISSING_CREDENTIALS',
+                status_code=503,
+            )
+        return f"{base_url}/{quote(str(event_id).strip(), safe='')}"
 
     @staticmethod
     def _parse_start_time(raw_dt: Optional[str]):
@@ -138,16 +214,108 @@ class VideoStreamingService:
         return event
 
     @classmethod
-    def get_authorized_stream(cls, event_id: str, user=None, region: str = '', device: str = 'DESKTOP', dma: str = '') -> Dict[str, Any]:
-        event = cls.get_event_detail(event_id)
-        StreamingSession.objects.create(
+    def get_or_register_event(
+        cls,
+        raw_event_id: str,
+        *,
+        sport: str = '',
+        event_name: str = '',
+        tournament: str = '',
+    ) -> SportsEvent:
+        clean_id = cls.validate_event_id(raw_event_id)
+        event = SportsEvent.objects.filter(external_event_id=clean_id).first()
+        if event is None and clean_id.isdigit():
+            event = SportsEvent.objects.filter(id=int(clean_id)).first()
+        if event is not None:
+            return event
+
+        norm_sport = str(sport or 'cricket').strip().lower()
+        if norm_sport not in VALID_SPORTS:
+            norm_sport = 'cricket'
+        home, away = cls._split_match_teams(event_name or f'Match {clean_id}')
+        return SportsEvent.objects.create(
+            external_event_id=clean_id,
+            sport=norm_sport,
+            tournament=str(tournament or '')[:200],
+            home_team=home,
+            away_team=away,
+            start_time=timezone.now(),
+            status=SportsEvent.EventStatus.LIVE,
+        )
+
+    @classmethod
+    def get_authorized_stream(
+        cls,
+        event_id: str,
+        user=None,
+        region: str = '',
+        device: str = 'DESKTOP',
+        dma: str = '',
+        sport: str = '',
+        event_name: str = '',
+        tournament: str = '',
+    ) -> Dict[str, Any]:
+        clean_id = cls.validate_event_id(event_id)
+
+        if not cls.is_streaming_enabled():
+            event = cls.get_event_detail(clean_id)
+            StreamingSession.objects.create(
+                event=event,
+                user=user if getattr(user, 'is_authenticated', False) else None,
+                stream_status=StreamingSession.StreamStatus.SETUP_REQUIRED,
+                stream_type=StreamingSession.StreamType.UNKNOWN,
+            )
+            raise VideoStreamingError(
+                'Live Video Streaming is currently disabled in server configuration.',
+                code='STREAMING_DISABLED',
+                status_code=503,
+            )
+
+        base_url = cls.get_stream_base_url()
+        if not base_url:
+            event = cls.get_event_detail(clean_id)
+            StreamingSession.objects.create(
+                event=event,
+                user=user if getattr(user, 'is_authenticated', False) else None,
+                stream_status=StreamingSession.StreamStatus.SETUP_REQUIRED,
+                stream_type=StreamingSession.StreamType.UNKNOWN,
+            )
+            raise VideoStreamingError(
+                'Live Video Streaming provider URL is not configured.',
+                code='MISSING_CREDENTIALS',
+                status_code=503,
+            )
+
+        event = cls.get_or_register_event(
+            clean_id,
+            sport=sport,
+            event_name=event_name,
+            tournament=tournament,
+        )
+        ttl_seconds = max(60, int(getattr(settings, 'SPORTS_STREAMING_TOKEN_TTL_SECONDS', 1800)))
+        expires_at = timezone.now() + timedelta(seconds=ttl_seconds)
+
+        session = StreamingSession.objects.create(
             event=event,
             user=user if getattr(user, 'is_authenticated', False) else None,
-            stream_status=StreamingSession.StreamStatus.SETUP_REQUIRED,
-            stream_type=StreamingSession.StreamType.UNKNOWN,
+            stream_status=StreamingSession.StreamStatus.AVAILABLE,
+            stream_type=StreamingSession.StreamType.LIVE,
+            expires_at=expires_at,
         )
-        raise VideoStreamingError(
-            'Live Video Streaming is currently not configured pending an authorized video provider.',
-            code='STREAMING_DISABLED',
-            status_code=503,
-        )
+
+        provider = str(getattr(settings, 'SPORTS_STREAMING_PROVIDER', 'tvscore') or 'tvscore').strip().lower()
+        return {
+            'sessionId': session.id,
+            'eventId': event.external_event_id,
+            'eventName': event.name,
+            'sport': event.sport,
+            'provider': provider,
+            'streamStatus': StreamingSession.StreamStatus.AVAILABLE,
+            'streamType': StreamingSession.StreamType.LIVE,
+            'streamUrl': cls.build_stream_url(event.external_event_id),
+            'streamFormat': 'iframe',
+            'maxPlayerSizePercentage': 100,
+            'allowedEmbedOrigins': list(getattr(settings, 'SPORTS_STREAMING_ALLOWED_ORIGINS', ['https://aura365.org'])),
+            'drm': None,
+            'expiresAt': expires_at.isoformat(),
+        }

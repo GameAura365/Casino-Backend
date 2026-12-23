@@ -465,6 +465,20 @@ BETFAIR_VENDOR_ODDS_CACHE_SECONDS = max(2, int(os.getenv('BETFAIR_VENDOR_ODDS_CA
 BETFAIR_VENDOR_FORCE_IPV4 = os.getenv('BETFAIR_VENDOR_FORCE_IPV4', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
 SPORTS_CRICKET_PROVIDER = os.getenv('SPORTS_CRICKET_PROVIDER', 'betfair_vendor').strip().lower()
 
+# Live Video Streaming Integration (https://tv.tvscore.live/)
+SPORTS_STREAMING_ENABLED = os.getenv('SPORTS_STREAMING_ENABLED', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+SPORTS_STREAMING_PROVIDER = os.getenv('SPORTS_STREAMING_PROVIDER', 'tvscore').strip().lower()
+SPORTS_STREAMING_BASE_URL = os.getenv(
+    'SPORTS_STREAMING_BASE_URL',
+    'https://tv.tvscore.live',
+).strip().rstrip('/')
+SPORTS_STREAMING_TOKEN_TTL_SECONDS = max(60, int(os.getenv('SPORTS_STREAMING_TOKEN_TTL_SECONDS', '1800')))
+SPORTS_STREAMING_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv('SPORTS_STREAMING_ALLOWED_ORIGINS', 'https://aura365.org').split(',')
+    if origin.strip()
+]
+
 
 
 
