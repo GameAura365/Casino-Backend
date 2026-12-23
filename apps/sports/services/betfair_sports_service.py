@@ -267,33 +267,18 @@ class BetfairSportsService:
     ) -> Dict[str, Any]:
         spec = SPORT_SPECS[sport_key]
         is_racing = bool(spec['is_racing'])
-        market_bundle = BetfairVendorClient.fetch_event_markets_and_results(
+        # Fetch all event feeds in parallel waves; bookmaker/fancy are optional.
+        market_bundle = BetfairVendorClient.fetch_event_bundle(
             event_id,
             is_racing=is_racing,
+            include_fancy=bool(spec['has_bookmaker_fancy']),
             refresh=refresh,
         )
         primary = market_bundle['primary']
         warnings: List[str] = list(market_bundle['warnings'])
-
-        bookmaker: List[Dict[str, Any]] = []
-        fancy: List[Dict[str, Any]] = []
-        fancy_results: List[Dict[str, Any]] = []
-
-        if spec['has_bookmaker_fancy']:
-            try:
-                bf = BetfairVendorClient.get_bookmaker_fancy(event_id, refresh=refresh)
-                bookmaker = bf.get('bookmaker', [])
-                fancy = bf.get('fancy', [])
-            except BetfairVendorError:
-                # Some upcoming/outright markets do not publish bookmaker/fancy feeds yet.
-                bookmaker = []
-                fancy = []
-
-            try:
-                fancy_results = BetfairVendorClient.get_fancy_result(event_id, refresh=refresh)
-            except BetfairVendorError:
-                # Vendor returns HTTP 400 when no fancy outcomes have been declared yet.
-                fancy_results = []
+        bookmaker: List[Dict[str, Any]] = market_bundle['bookmaker']
+        fancy: List[Dict[str, Any]] = market_bundle['fancy']
+        fancy_results: List[Dict[str, Any]] = market_bundle['fancyResults']
 
         open_date = primary.get('openDate') or primary.get('marketStartTime')
         status_val = _derive_match_status(

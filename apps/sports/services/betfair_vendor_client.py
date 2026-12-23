@@ -23,13 +23,15 @@ import hashlib
 import http.client
 import json
 import logging
+from queue import Empty, Full, LifoQueue
 import re
 import socket
 import ssl
+import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
-from urllib.request import AbstractHTTPHandler, HTTPSHandler, Request, build_opener
+from urllib.request import AbstractHTTPHandler, HTTPSHandler
 
 from django.conf import settings
 from django.core.cache import cache
@@ -93,6 +95,89 @@ class _IPv4HTTPSHandler(HTTPSHandler):
             ),
             req,
         )
+
+
+class _VendorConnectionPool:
+    """Keep-alive HTTPS connection pool for the vendor host.
+
+    A single sports board load issues 5-9 upstream calls; reusing TLS connections
+    avoids a full DNS + TCP + TLS handshake for every call (typically 150-300ms
+    each) and cuts response time substantially on cache misses.
+    """
+
+    def __init__(self, max_per_host: int = 16):
+        self._max_per_host = max_per_host
+        self._lock = threading.Lock()
+        self._pools: Dict[Tuple[str, int], LifoQueue] = {}
+
+    def _queue_for(self, host: str, port: int) -> LifoQueue:
+        key = (host, port)
+        with self._lock:
+            q = self._pools.get(key)
+            if q is None:
+                q = LifoQueue(maxsize=self._max_per_host)
+                self._pools[key] = q
+            return q
+
+    @staticmethod
+    def _new_connection(host: str, port: int, timeout: int, force_ipv4: bool):
+        if force_ipv4:
+            return _IPv4HTTPSConnection(host, port, timeout=timeout)
+        return http.client.HTTPSConnection(host, port, timeout=timeout)
+
+    def request(
+        self,
+        url: str,
+        *,
+        headers: Dict[str, str],
+        timeout: int,
+        force_ipv4: bool,
+    ) -> Tuple[int, bytes]:
+        parsed = urlparse(url)
+        host = parsed.hostname or ''
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        path = parsed.path or '/'
+        if parsed.query:
+            path = f'{path}?{parsed.query}'
+        q = self._queue_for(host, port)
+
+        conn = None
+        try:
+            conn = q.get_nowait()
+        except Empty:
+            pass
+        if conn is not None and conn.sock is None:
+            conn.close()
+            conn = None
+        if conn is None:
+            conn = self._new_connection(host, port, timeout, force_ipv4)
+            conn.connect()
+
+        req_headers = dict(headers)
+        req_headers.setdefault('Host', parsed.netloc)
+        req_headers['Connection'] = 'keep-alive'
+        try:
+            conn.request('GET', path, headers=req_headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            status = resp.status
+            keep_alive = getattr(resp, 'will_close', True) is False
+            resp.close()
+            if keep_alive and conn.sock is not None:
+                try:
+                    q.put_nowait(conn)
+                    conn = None
+                except Full:
+                    pass
+            return status, body
+        except (OSError, http.client.HTTPException) as exc:
+            raise URLError(f'{type(exc).__name__}: {exc}') from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
+
+_VENDOR_POOL = _VendorConnectionPool()
 
 
 def validate_vendor_id(raw_value: Any, field_name: str = 'id') -> str:
@@ -308,13 +393,43 @@ class BetfairVendorClient:
         }
 
     @classmethod
-    def _open_url(cls, req: Request, *, timeout: int, force_ipv4: bool):
-        parsed = urlparse(req.full_url)
-        if force_ipv4 and parsed.scheme == 'https':
-            opener = build_opener(_IPv4HTTPSHandler())
-            return opener.open(req, timeout=timeout)
-        from urllib.request import urlopen
-        return urlopen(req, timeout=timeout)
+    def _raise_for_vendor_status(cls, status_code: int, err_body: str, clean_ep: str):
+        logger.warning(
+            'Betfair vendor HTTP error endpoint=%s status=%s',
+            clean_ep,
+            status_code,
+        )
+        if status_code in (400, 401, 403):
+            try:
+                err_json = json.loads(err_body)
+            except ValueError:
+                err_json = {}
+            msg = str(err_json.get('message') or err_body or f'Vendor HTTP {status_code}')
+            if 'whitelist' in msg.lower():
+                raise BetfairVendorError(
+                    msg,
+                    code='IP_NOT_WHITELISTED',
+                    status_code=503,
+                    details={'vendorStatus': status_code},
+                )
+            if status_code in (401, 403):
+                raise BetfairVendorError(
+                    msg,
+                    code='VENDOR_BLOCKED',
+                    status_code=503,
+                    details={'vendorStatus': status_code},
+                )
+        if status_code == 429:
+            raise BetfairVendorError(
+                'Sports vendor API rate limit exceeded. Please retry shortly.',
+                code='RATE_LIMITED',
+                status_code=429,
+            )
+        raise BetfairVendorError(
+            f'Sports vendor API returned HTTP {status_code}.',
+            code='VENDOR_HTTP_ERROR',
+            status_code=502,
+        )
 
     @classmethod
     def _request_json(
@@ -346,53 +461,14 @@ class BetfairVendorClient:
         if cfg['api_token']:
             headers['Authorization'] = f"Bearer {cfg['api_token']}"
 
-        req = Request(url, headers=headers, method='GET')
         try:
-            with cls._open_url(req, timeout=cfg['timeout_seconds'], force_ipv4=cfg['force_ipv4']) as resp:
-                status_code = getattr(resp, 'status', 200)
-                raw_body = resp.read().decode('utf-8', errors='replace')
-        except HTTPError as exc:
-            err_body = ''
-            try:
-                err_body = exc.read().decode('utf-8', errors='replace')
-            except Exception:
-                pass
-            logger.warning(
-                'Betfair vendor HTTP error endpoint=%s status=%s',
-                clean_ep,
-                exc.code,
+            status_code, raw_bytes = _VENDOR_POOL.request(
+                url,
+                headers=headers,
+                timeout=cfg['timeout_seconds'],
+                force_ipv4=cfg['force_ipv4'],
             )
-            if exc.code in (400, 401, 403):
-                try:
-                    err_json = json.loads(err_body)
-                except ValueError:
-                    err_json = {}
-                msg = str(err_json.get('message') or err_body or f'Vendor HTTP {exc.code}')
-                if 'whitelist' in msg.lower():
-                    raise BetfairVendorError(
-                        msg,
-                        code='IP_NOT_WHITELISTED',
-                        status_code=503,
-                        details={'vendorStatus': exc.code},
-                    ) from exc
-                if exc.code in (401, 403):
-                    raise BetfairVendorError(
-                        msg,
-                        code='VENDOR_BLOCKED',
-                        status_code=503,
-                        details={'vendorStatus': exc.code},
-                    ) from exc
-            if exc.code == 429:
-                raise BetfairVendorError(
-                    'Sports vendor API rate limit exceeded. Please retry shortly.',
-                    code='RATE_LIMITED',
-                    status_code=429,
-                ) from exc
-            raise BetfairVendorError(
-                f'Sports vendor API returned HTTP {exc.code}.',
-                code='VENDOR_HTTP_ERROR',
-                status_code=502,
-            ) from exc
+            raw_body = raw_bytes.decode('utf-8', errors='replace')
         except (URLError, TimeoutError, OSError) as exc:
             logger.warning(
                 'Betfair vendor network/timeout error endpoint=%s error=%s',
@@ -404,6 +480,9 @@ class BetfairVendorClient:
                 code='VENDOR_NETWORK_ERROR',
                 status_code=503,
             ) from exc
+
+        if status_code < 200 or status_code >= 300:
+            cls._raise_for_vendor_status(status_code, raw_body, clean_ep)
 
         try:
             payload = json.loads(raw_body)
@@ -734,7 +813,7 @@ class BetfairVendorClient:
             return comp, fn(sport_id, comp['competitionId'], refresh=refresh)
 
         if target_series:
-            with ThreadPoolExecutor(max_workers=min(4, len(target_series))) as pool:
+            with ThreadPoolExecutor(max_workers=min(8, len(target_series))) as pool:
                 futures = [pool.submit(_load_one, comp) for comp in target_series]
                 for fut in as_completed(futures):
                     try:
@@ -758,50 +837,38 @@ class BetfairVendorClient:
 
         return all_series, matches
 
-    @classmethod
-    def fetch_event_markets_and_results(
-        cls,
-        event_id: str,
+    @staticmethod
+    def _load_odds(
+        market_ids: Sequence[str],
         *,
-        is_racing: bool = False,
-        refresh: bool = False,
-    ) -> Dict[str, Any]:
-        """Fetch markets, odds (betfairOdds or betfairRacingOdds), and settled results."""
-        markets = (
-            cls.get_racing_market_list(event_id, refresh=refresh)
-            if is_racing
-            else cls.get_market_list(event_id, refresh=refresh)
-        )
-        market_ids = [m['marketId'] for m in markets if m.get('marketId')]
-
+        is_racing: bool,
+        refresh: bool,
+    ) -> Dict[str, Dict[str, Any]]:
         odds_by_market: Dict[str, Dict[str, Any]] = {}
-        results_by_market: Dict[str, Dict[str, Any]] = {}
-        warnings: List[str] = []
-
-        if market_ids:
-            try:
-                if is_racing:
-                    # Fetch betfairRacingOdds?marketId=... for up to 10 race markets in parallel
-                    target_ids = market_ids[:10]
-                    with ThreadPoolExecutor(max_workers=min(4, len(target_ids))) as pool:
-                        for odds_list in pool.map(
-                            lambda mid: cls.get_betfair_racing_odds(mid, refresh=refresh),
-                            target_ids,
-                        ):
-                            for odds_item in odds_list:
-                                odds_by_market[odds_item['marketId']] = odds_item
-                else:
-                    for odds_item in cls.get_betfair_odds(market_ids, refresh=refresh):
+        if not market_ids:
+            return odds_by_market
+        if is_racing:
+            # Fetch betfairRacingOdds?marketId=... for up to 10 race markets in parallel
+            target_ids = list(market_ids[:10])
+            max_workers = min(6, len(target_ids))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                for odds_list in pool.map(
+                    lambda mid: BetfairVendorClient.get_betfair_racing_odds(mid, refresh=refresh),
+                    target_ids,
+                ):
+                    for odds_item in odds_list:
                         odds_by_market[odds_item['marketId']] = odds_item
-            except BetfairVendorError as exc:
-                warnings.append(f"{'betfairRacingOdds' if is_racing else 'betfairOdds'} unavailable: {exc.message}")
+        else:
+            for odds_item in BetfairVendorClient.get_betfair_odds(list(market_ids), refresh=refresh):
+                odds_by_market[odds_item['marketId']] = odds_item
+        return odds_by_market
 
-            try:
-                for res_item in cls.get_betfair_results(market_ids, refresh=refresh):
-                    results_by_market[res_item['marketId']] = res_item
-            except BetfairVendorError as exc:
-                warnings.append(f'betfairResults unavailable: {exc.message}')
-
+    @staticmethod
+    def _merge_market_bundles(
+        markets: Sequence[Dict[str, Any]],
+        odds_by_market: Dict[str, Dict[str, Any]],
+        results_by_market: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Any]:
         merged_markets: List[Dict[str, Any]] = []
         is_inplay = False
         for m in markets:
@@ -843,6 +910,121 @@ class BetfairVendorClient:
             'results': list(results_by_market.values()),
             'is_inplay': is_inplay,
             'has_results': bool(results_by_market),
+        }
+
+    @classmethod
+    def fetch_event_markets_and_results(
+        cls,
+        event_id: str,
+        *,
+        is_racing: bool = False,
+        refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch markets, odds (betfairOdds or betfairRacingOdds), and settled results."""
+        markets = (
+            cls.get_racing_market_list(event_id, refresh=refresh)
+            if is_racing
+            else cls.get_market_list(event_id, refresh=refresh)
+        )
+        market_ids = [m['marketId'] for m in markets if m.get('marketId')]
+        warnings: List[str] = []
+        odds_by_market: Dict[str, Dict[str, Any]] = {}
+        results_by_market: Dict[str, Dict[str, Any]] = {}
+
+        if market_ids:
+            try:
+                odds_by_market = cls._load_odds(market_ids, is_racing=is_racing, refresh=refresh)
+            except BetfairVendorError as exc:
+                warnings.append(f"{'betfairRacingOdds' if is_racing else 'betfairOdds'} unavailable: {exc.message}")
+            try:
+                for res_item in cls.get_betfair_results(market_ids, refresh=refresh):
+                    results_by_market[res_item['marketId']] = res_item
+            except BetfairVendorError as exc:
+                warnings.append(f'betfairResults unavailable: {exc.message}')
+
+        return {
+            **cls._merge_market_bundles(markets, odds_by_market, results_by_market),
             'warnings': warnings,
+        }
+
+    @classmethod
+    def fetch_event_bundle(
+        cls,
+        event_id: str,
+        *,
+        is_racing: bool = False,
+        include_fancy: bool = False,
+        refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch markets + odds + results + fancy in 2 parallel waves instead of 5 serial calls."""
+        markets = (
+            cls.get_racing_market_list(event_id, refresh=refresh)
+            if is_racing
+            else cls.get_market_list(event_id, refresh=refresh)
+        )
+        market_ids = [m['marketId'] for m in markets if m.get('marketId')]
+        warnings: List[str] = []
+        odds_by_market: Dict[str, Dict[str, Any]] = {}
+        results_by_market: Dict[str, Dict[str, Any]] = {}
+        bookmaker: List[Dict[str, Any]] = []
+        fancy: List[Dict[str, Any]] = []
+        fancy_results: List[Dict[str, Any]] = []
+
+        def _safe_odds():
+            nonlocal odds_by_market
+            try:
+                odds_by_market = cls._load_odds(market_ids, is_racing=is_racing, refresh=refresh)
+            except BetfairVendorError as exc:
+                warnings.append(
+                    f"{'betfairRacingOdds' if is_racing else 'betfairOdds'} unavailable: {exc.message}"
+                )
+
+        def _safe_results():
+            nonlocal results_by_market
+            if not market_ids:
+                return
+            try:
+                for res_item in cls.get_betfair_results(market_ids, refresh=refresh):
+                    results_by_market[res_item['marketId']] = res_item
+            except BetfairVendorError as exc:
+                warnings.append(f'betfairResults unavailable: {exc.message}')
+
+        def _safe_bookmaker_fancy():
+            nonlocal bookmaker, fancy
+            try:
+                bf = cls.get_bookmaker_fancy(event_id, refresh=refresh)
+                bookmaker = bf.get('bookmaker', [])
+                fancy = bf.get('fancy', [])
+            except BetfairVendorError:
+                # Some upcoming/outright markets do not publish bookmaker/fancy feeds yet.
+                bookmaker = []
+                fancy = []
+
+        def _safe_fancy_result():
+            nonlocal fancy_results
+            try:
+                fancy_results = cls.get_fancy_result(event_id, refresh=refresh)
+            except BetfairVendorError:
+                # Vendor returns HTTP 400 when no fancy outcomes have been declared yet.
+                fancy_results = []
+
+        jobs = [_safe_odds, _safe_results]
+        if include_fancy:
+            jobs.extend([_safe_bookmaker_fancy, _safe_fancy_result])
+
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [pool.submit(job) for job in jobs]
+            for fut in as_completed(futures):
+                try:
+                    fut.result()
+                except Exception as exc:  # noqa: BLE001 - never break the board on one optional feed
+                    logger.warning('Betfair vendor optional event feed failed: %s', type(exc).__name__)
+
+        return {
+            **cls._merge_market_bundles(markets, odds_by_market, results_by_market),
+            'warnings': warnings,
+            'bookmaker': bookmaker,
+            'fancy': fancy,
+            'fancyResults': fancy_results,
         }
 

@@ -7,6 +7,7 @@ REST API Views for:
 from decimal import Decimal, InvalidOperation
 import logging
 
+from django.core.cache import cache
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -28,6 +29,20 @@ from .services import (
 logger = logging.getLogger('apps.sports')
 
 BETFAIR_SUPPORTED_SPORTS = {'cricket', 'football', 'tennis', 'horse-racing', 'greyhound'}
+# Short server-side cache for fully assembled board payloads. HTTP responses stay
+# no-store so browsers never hold stale odds, while concurrent viewers / quick
+# re-requests avoid recomputing the same upstream fan-out.
+SPORTS_VIEW_CACHE_SECONDS = 10
+
+
+def _cached_sports_payload(cache_key: str, refresh: bool, producer):
+    if not refresh:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+    payload = producer()
+    cache.set(cache_key, payload, timeout=SPORTS_VIEW_CACHE_SECONDS)
+    return payload
 
 
 def _no_cache(response):
@@ -133,14 +148,22 @@ class SportMatchListView(APIView):
         tier_filter = str(request.query_params.get('tier') or 'all').strip()
         refresh = _is_truthy(request.query_params.get('refresh'))
 
+        cache_key = (
+            f'sports:view:matches:{self.sport_key}:{competition_id}:'
+            f'{tournament}:{status_filter}:{tier_filter}'
+        )
         try:
-            payload = BetfairSportsService.get_matches(
-                self.sport_key,
-                competition_id=competition_id,
-                tournament=tournament,
-                status_filter=status_filter,
-                tier_filter=tier_filter,
-                refresh=refresh,
+            payload = _cached_sports_payload(
+                cache_key,
+                refresh,
+                lambda: BetfairSportsService.get_matches(
+                    self.sport_key,
+                    competition_id=competition_id,
+                    tournament=tournament,
+                    status_filter=status_filter,
+                    tier_filter=tier_filter,
+                    refresh=refresh,
+                ),
             )
         except BetfairVendorError as exc:
             return _provider_error_response(exc)
@@ -170,11 +193,16 @@ class SportMatchDetailView(APIView):
             )
 
         refresh = _is_truthy(request.query_params.get('refresh'))
+        cache_key = f'sports:view:detail:{self.sport_key}:{event_id}'
         try:
-            payload = BetfairSportsService.get_match_detail(
-                self.sport_key,
-                event_id,
-                refresh=refresh,
+            payload = _cached_sports_payload(
+                cache_key,
+                refresh,
+                lambda: BetfairSportsService.get_match_detail(
+                    self.sport_key,
+                    event_id,
+                    refresh=refresh,
+                ),
             )
         except BetfairVendorError as exc:
             return _provider_error_response(exc)
