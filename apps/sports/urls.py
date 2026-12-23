@@ -1,11 +1,8 @@
-"""URL routes for Sports Data (Betfair Vendor API, Cricket Database), Betting, and Live Video Streaming."""
+"""URL routes for Sports Data (Betfair Vendor API — 12 Documented Endpoints), Betting, and Live Video Streaming."""
 from django.urls import path
 
 from .views import (
     BetfairVendorProxyView,
-    CricketPlayerStatsView,
-    CricketSearchView,
-    CricketUsageView,
     SportMatchDetailView,
     SportMatchListView,
     SportsBetAdminSettleView,
@@ -22,9 +19,6 @@ app_name = 'sports'
 
 urlpatterns = [
     path('providers/status/', SportsProvidersStatusView.as_view(), name='sports-providers-status'),
-    path('cricket/usage/', CricketUsageView.as_view(), name='cricket-usage'),
-    path('cricket/search/', CricketSearchView.as_view(), name='cricket-search'),
-    path('cricket/players/<str:player_slug>/', CricketPlayerStatsView.as_view(), name='cricket-player-stats'),
 
     # Direct Betfair Vendor proxy routes (all 12 documented endpoints)
     path('vendor/events/', BetfairVendorProxyView.as_view(endpoint_key='eventList'), name='vendor-event-list'),
@@ -40,7 +34,7 @@ urlpatterns = [
     path('vendor/racing/markets/', BetfairVendorProxyView.as_view(endpoint_key='racingMarketList'), name='vendor-racing-markets'),
     path('vendor/racing/odds/', BetfairVendorProxyView.as_view(endpoint_key='betfairRacingOdds'), name='vendor-racing-odds'),
 
-    # Sport-specific normalized feeds
+    # Sport-specific feeds powered strictly by Betfair Vendor API
     path('cricket/', SportMatchListView.as_view(sport_key='cricket'), name='cricket-matches'),
     path('cricket/<str:event_id>/', SportMatchDetailView.as_view(sport_key='cricket'), name='cricket-detail'),
     path('football/', SportMatchListView.as_view(sport_key='football'), name='football-matches'),

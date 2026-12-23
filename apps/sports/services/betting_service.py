@@ -2,8 +2,8 @@
 Sports Betting & Settlement Service.
 
 Integrates with WalletService for atomic coin debits (on bet placement) and
-credits (on WIN / VOID settlement). Supports Cricket Database automated result
-lookup (when completed match results are available) and admin settlement overrides.
+credits (on WIN / VOID settlement). Settles strictly from Betfair Vendor
+results (`betfairResults`, `fancyResult`) and admin overrides.
 """
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import logging
@@ -22,7 +22,6 @@ from apps.wallets.services import (
 )
 
 from .betfair_vendor_client import BetfairVendorClient, BetfairVendorError
-from .cricket_service import CricketDatabaseService
 
 logger = logging.getLogger('apps.sports')
 
@@ -245,29 +244,6 @@ class SportsBettingService:
         return bet
 
     @staticmethod
-    def _evaluate_cricket_database_outcome(
-        bet: SportsBet,
-        result_info: Dict[str, Any],
-    ) -> Tuple[Optional[bool], bool, str, str]:
-        if not result_info.get('completed'):
-            return None, False, '', ''
-        result_text = str(result_info.get('resultText') or '').strip()
-        if result_info.get('isVoid'):
-            return None, True, '', result_text or 'Match Void / No Result'
-        winner_name = str(result_info.get('winnerName') or '').strip()
-        if not winner_name or bet.market_type == SportsBet.MarketType.FANCY:
-            return None, False, '', ''
-        runner_norm = str(bet.runner_name or '').strip().lower()
-        winner_norm = winner_name.lower()
-        selection_matched = (
-            runner_norm == winner_norm
-            or winner_norm in runner_norm
-            or runner_norm in winner_norm
-        )
-        won = selection_matched if bet.bet_side == SportsBet.BetSide.BACK else (not selection_matched)
-        return won, False, winner_name, result_text or f'Winner: {winner_name}'
-
-    @staticmethod
     def _evaluate_betfair_outcome(
         bet: SportsBet,
         result_item: Dict[str, Any],
@@ -332,28 +308,12 @@ class SportsBettingService:
                     except BetfairVendorError as exc:
                         logger.info('Skipping fancyResult auto-settle check for event=%s: %s', eid, exc.message)
 
-            # Optional Cricket Database fallback when a Cricket bet is still unsettled and key is present.
-            cricket_event_ids = sorted({
-                b.event_id
-                for b in pending
-                if b.sport == SportsEvent.SportType.CRICKET
-                and b.market_type in (SportsBet.MarketType.MATCH_ODDS, SportsBet.MarketType.BOOKMAKER)
-                and str(b.market_id) not in results_by_market
-            })
-            cricket_results: Dict[str, Dict[str, Any]] = {}
-            for eid in cricket_event_ids:
-                res_info = CricketDatabaseService.get_match_result_for_settlement(eid)
-                if res_info:
-                    cricket_results[eid] = res_info
-
             for bet in pending:
                 outcome: Tuple[Optional[bool], bool, str, str] = (None, False, '', '')
                 if bet.market_type in (SportsBet.MarketType.MATCH_ODDS, SportsBet.MarketType.BOOKMAKER):
                     res_item = results_by_market.get(str(bet.market_id))
                     if res_item:
                         outcome = cls._evaluate_betfair_outcome(bet, res_item)
-                    elif bet.sport == SportsEvent.SportType.CRICKET and bet.event_id in cricket_results:
-                        outcome = cls._evaluate_cricket_database_outcome(bet, cricket_results[bet.event_id])
                 else:
                     for fr in fancy_by_event.get(bet.event_id, []):
                         fr_sel = str(fr.get('selectionId') or '').strip()

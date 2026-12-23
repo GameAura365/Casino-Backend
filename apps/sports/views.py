@@ -1,15 +1,12 @@
 """
 REST API Views for:
-1. Sports Data Providers:
-   - Cricket: Cricket Database API (`https://api.cricketdatabase.com/v1`)
-   - Football & Tennis: Placeholder provider interfaces (no external feed configured)
+1. Betfair Vendor API (`https://vendorapi.tresting.com/v3/` — all 12 documented endpoints)
 2. Sports Bet Placement & Settlement (/api/sports/bets/*)
-3. Live Video Streaming Placeholder (/api/sports/events/*)
+3. TVScore Live Video Streaming (/api/sports/events/*)
 """
 from decimal import Decimal, InvalidOperation
 import logging
 
-from django.conf import settings
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -22,23 +19,14 @@ from .services import (
     BetfairSportsService,
     BetfairVendorClient,
     BetfairVendorError,
-    CricketDatabaseService,
-    FootballProviderService,
     SportsBetError,
     SportsBettingService,
-    SportsProviderError,
-    TennisProviderService,
     VideoStreamingError,
     VideoStreamingService,
 )
 
 logger = logging.getLogger('apps.sports')
 
-SPORT_SERVICE_MAP = {
-    'cricket': CricketDatabaseService,
-    'football': FootballProviderService,
-    'tennis': TennisProviderService,
-}
 BETFAIR_SUPPORTED_SPORTS = {'cricket', 'football', 'tennis', 'horse-racing', 'greyhound'}
 
 
@@ -76,17 +64,6 @@ class SportsProvidersStatusView(APIView):
 
     def get(self, request):
         betfair_enabled = BetfairSportsService.is_configured()
-        cricket_provider = getattr(settings, 'SPORTS_CRICKET_PROVIDER', 'betfair_vendor')
-        cricket_db_status = None
-        cricket_db_error = None
-        if CricketDatabaseService.is_configured():
-            try:
-                cricket_db_status = CricketDatabaseService.get_status(
-                    refresh=_is_truthy(request.query_params.get('refresh'))
-                )
-            except SportsProviderError as exc:
-                cricket_db_error = exc.message
-
         betfair_sports = []
         betfair_error = None
         if betfair_enabled:
@@ -98,18 +75,6 @@ class SportsProvidersStatusView(APIView):
                 betfair_error = exc.message
 
         def _sport_entry(sport_key: str, default_name: str, is_racing: bool = False):
-            if sport_key == 'cricket' and cricket_provider == 'cricket_database':
-                return {
-                    'sport': 'cricket',
-                    'providerName': 'Cricket Database',
-                    'configured': CricketDatabaseService.is_configured(),
-                    'available': CricketDatabaseService.is_configured() and cricket_db_error is None,
-                    'statusSummary': cricket_db_status,
-                    'rateLimit': CricketDatabaseService.get_cached_rate_meta(),
-                    'notice': cricket_db_error or (
-                        None if CricketDatabaseService.is_configured() else 'CRICKET_DATABASE_API_KEY not set.'
-                    ),
-                }
             return {
                 'sport': sport_key,
                 'providerName': 'Betfair Vendor API' if betfair_enabled else 'Unconfigured',
@@ -143,52 +108,6 @@ class SportsProvidersStatusView(APIView):
         )
 
 
-class CricketUsageView(APIView):
-    """GET /api/sports/cricket/usage/ — Returns Cricket Database key plan & daily quota (0 quota cost)."""
-
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        try:
-            usage = CricketDatabaseService.get_usage()
-        except SportsProviderError as exc:
-            return _provider_error_response(exc)
-        return _no_cache(standard_response(data=usage, message='Cricket Database usage retrieved successfully.'))
-
-
-class CricketSearchView(APIView):
-    """GET /api/sports/cricket/search/?q=... — Search Cricket Database players, teams, venues, competitions."""
-
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = 'sports_events'
-
-    def get(self, request):
-        q = str(request.query_params.get('q') or '').strip()
-        refresh = _is_truthy(request.query_params.get('refresh'))
-        try:
-            results = CricketDatabaseService.search_entities(q, refresh=refresh)
-        except SportsProviderError as exc:
-            return _provider_error_response(exc)
-        return _no_cache(standard_response(data=results, message='Cricket search completed successfully.'))
-
-
-class CricketPlayerStatsView(APIView):
-    """GET /api/sports/cricket/players/<player_slug>/ — Player profile & career format statistics."""
-
-    permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = 'sports_events'
-
-    def get(self, request, player_slug: str):
-        refresh = _is_truthy(request.query_params.get('refresh'))
-        try:
-            stats = CricketDatabaseService.get_player_stats(player_slug, refresh=refresh)
-        except SportsProviderError as exc:
-            return _provider_error_response(exc)
-        return _no_cache(standard_response(data=stats, message='Cricket player statistics retrieved successfully.'))
-
-
 class SportMatchListView(APIView):
     """
     GET /api/sports/<sport>/
@@ -214,46 +133,16 @@ class SportMatchListView(APIView):
         tier_filter = str(request.query_params.get('tier') or 'all').strip()
         refresh = _is_truthy(request.query_params.get('refresh'))
 
-        cricket_provider = getattr(settings, 'SPORTS_CRICKET_PROVIDER', 'betfair_vendor')
-        use_cricket_db = (
-            self.sport_key == 'cricket'
-            and cricket_provider == 'cricket_database'
-        )
-
         try:
-            if use_cricket_db:
-                payload = CricketDatabaseService.get_matches(
-                    competition_id=competition_id,
-                    tournament=tournament,
-                    status_filter=status_filter,
-                    tier_filter=tier_filter,
-                    refresh=refresh,
-                )
-            elif BetfairSportsService.is_configured():
-                payload = BetfairSportsService.get_matches(
-                    self.sport_key,
-                    competition_id=competition_id,
-                    tournament=tournament,
-                    status_filter=status_filter,
-                    tier_filter=tier_filter,
-                    refresh=refresh,
-                )
-            elif self.sport_key in SPORT_SERVICE_MAP:
-                payload = SPORT_SERVICE_MAP[self.sport_key].get_matches(
-                    competition_id=competition_id,
-                    tournament=tournament,
-                    status_filter=status_filter,
-                    refresh=refresh,
-                )
-            else:
-                payload = BetfairSportsService.get_matches(
-                    self.sport_key,
-                    competition_id=competition_id,
-                    tournament=tournament,
-                    status_filter=status_filter,
-                    refresh=refresh,
-                )
-        except (SportsProviderError, BetfairVendorError) as exc:
+            payload = BetfairSportsService.get_matches(
+                self.sport_key,
+                competition_id=competition_id,
+                tournament=tournament,
+                status_filter=status_filter,
+                tier_filter=tier_filter,
+                refresh=refresh,
+            )
+        except BetfairVendorError as exc:
             return _provider_error_response(exc)
 
         return _no_cache(
@@ -265,7 +154,7 @@ class SportMatchListView(APIView):
 
 
 class SportMatchDetailView(APIView):
-    """GET /api/sports/<sport>/<event_id>/ — Retrieves normalized markets, odds, fancy, or scorecard."""
+    """GET /api/sports/<sport>/<event_id>/ — Retrieves normalized Betfair markets, odds, and bookmaker/fancy."""
 
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
@@ -281,31 +170,13 @@ class SportMatchDetailView(APIView):
             )
 
         refresh = _is_truthy(request.query_params.get('refresh'))
-        cricket_provider = getattr(settings, 'SPORTS_CRICKET_PROVIDER', 'betfair_vendor')
-        use_cricket_db = (
-            self.sport_key == 'cricket'
-            and cricket_provider == 'cricket_database'
-        )
-
         try:
-            if use_cricket_db:
-                include_deliveries = str(request.query_params.get('include_deliveries') or '1').strip() != '0'
-                payload = CricketDatabaseService.get_match_detail(
-                    event_id,
-                    refresh=refresh,
-                    include_deliveries=include_deliveries,
-                )
-            elif BetfairSportsService.is_configured():
-                payload = BetfairSportsService.get_match_detail(
-                    self.sport_key,
-                    event_id,
-                    refresh=refresh,
-                )
-            elif self.sport_key in SPORT_SERVICE_MAP:
-                payload = SPORT_SERVICE_MAP[self.sport_key].get_match_detail(event_id, refresh=refresh)
-            else:
-                payload = BetfairSportsService.get_match_detail(self.sport_key, event_id, refresh=refresh)
-        except (SportsProviderError, BetfairVendorError) as exc:
+            payload = BetfairSportsService.get_match_detail(
+                self.sport_key,
+                event_id,
+                refresh=refresh,
+            )
+        except BetfairVendorError as exc:
             return _provider_error_response(exc)
 
         return _no_cache(

@@ -93,15 +93,13 @@ class SportsBettingAndSettlementTests(TestCase):
 
         with patch(
             'apps.sports.services.betting_service.BetfairVendorClient.get_betfair_results',
-            return_value=[],
-        ), patch(
-            'apps.sports.services.betting_service.CricketDatabaseService.get_match_result_for_settlement',
-            return_value={
-                'completed': True,
-                'winnerName': 'Sydney Thunder',
-                'isVoid': False,
-                'resultText': 'Sydney Thunder won by 5 wickets',
-            },
+            return_value=[
+                {
+                    'marketId': '1.266369402',
+                    'winnerSelectionId': '7591770',
+                    'isRefund': False,
+                }
+            ],
         ):
             settle = self.client.post('/api/sports/bets/settle/', {}, format='json')
             self.assertEqual(settle.status_code, status.HTTP_200_OK)

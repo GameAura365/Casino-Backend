@@ -1,16 +1,10 @@
-"""Tests for Cricket Database service and unconfigured Football/Tennis provider services."""
-from unittest.mock import patch
-
+"""Tests verifying Betfair Vendor sports feeds and clean disabled fallback without fake data."""
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from django.urls import NoReverseMatch, reverse
 from rest_framework.test import APIClient
 
-from apps.sports.services import (
-    CricketDatabaseService,
-    FootballProviderService,
-    SportsProviderError,
-    TennisProviderService,
-)
+from apps.sports.services import BetfairSportsService
 
 
 class SportsProvidersTests(TestCase):
@@ -18,93 +12,29 @@ class SportsProvidersTests(TestCase):
         cache.clear()
         self.client = APIClient()
 
-    @override_settings(CRICKET_DATABASE_API_KEY='')
-    def test_cricket_missing_api_key_returns_503(self):
-        with self.assertRaises(SportsProviderError) as ctx:
-            CricketDatabaseService.get_matches(refresh=True)
-        self.assertEqual(ctx.exception.code, 'MISSING_CREDENTIALS')
-        self.assertEqual(ctx.exception.status_code, 503)
-
-    @override_settings(CRICKET_DATABASE_API_KEY='test-cricket-key')
-    def test_cricket_matches_and_scorecard_normalized(self):
-        def fake_request(path, *, params=None, require_auth=True, cache_ttl=None, refresh=False):
-            if path == '/live':
-                raise SportsProviderError('Paid plan required', code='PLAN_RESTRICTED', status_code=403)
-            if path == '/matches':
-                return {
-                    'meta': {'plan': 'free'},
-                    'data': [
-                        {
-                            'match': 'ind-vs-aus-2026',
-                            'name': 'India v Australia',
-                            'format': 'ODI',
-                            'date': '2026-12-16',
-                            'result': 'India won by 5 wickets',
-                            'competition': {'competition': 'icc-odi', 'name': 'ICC Series'},
-                            'teams': [
-                                {'name': 'India', 'score': '250/5', 'overs': '45.2', 'won': True},
-                                {'name': 'Australia', 'score': '248/10', 'overs': '50.0', 'won': False},
-                            ],
-                        }
-                    ],
-                }
-            if path == '/results/yesterday':
-                return {'data': {'results': []}}
-            if path == '/matches/ind-vs-aus-2026':
-                return {
-                    'meta': {'plan': 'free'},
-                    'data': {
-                        'match': 'ind-vs-aus-2026',
-                        'format': 'ODI',
-                        'result': 'India won by 5 wickets',
-                        'teams': [
-                            {'name': 'India', 'won': True},
-                            {'name': 'Australia', 'won': False},
-                        ],
-                    },
-                }
-            if path == '/matches/ind-vs-aus-2026/scorecard':
-                return {'data': {'innings': [{'team': 'India', 'runs': 250, 'wickets': 5, 'overs': '45.2'}]}}
-            if path == '/matches/ind-vs-aus-2026/deliveries':
-                return {'data': {'players': {}, 'deliveries': []}, 'meta': {'plan': 'free'}}
-            return {'data': {}}
-
-        with patch.object(CricketDatabaseService, '_request_raw', side_effect=fake_request):
-            feed = CricketDatabaseService.get_matches(refresh=True)
-            self.assertTrue(feed['providerAvailable'])
-            self.assertEqual(feed['providerName'], 'Cricket Database')
-            self.assertEqual(len(feed['matches']), 1)
-            self.assertEqual(feed['matches'][0]['eventId'], 'ind-vs-aus-2026')
-            self.assertEqual(feed['matches'][0]['status'], 'completed')
-
-            detail = CricketDatabaseService.get_match_detail('ind-vs-aus-2026', refresh=True)
-            self.assertEqual(detail['eventName'], 'India v Australia')
-            self.assertEqual(detail['scorecard']['innings'][0]['runs'], 250)
-
-            settlement = CricketDatabaseService.get_match_result_for_settlement('ind-vs-aus-2026')
-            self.assertEqual(settlement['winnerName'], 'India')
-            self.assertFalse(settlement['isVoid'])
-
     @override_settings(BETFAIR_VENDOR_ENABLED=False)
-    def test_football_and_tennis_return_clean_unavailable_without_fake_data(self):
-        self.assertFalse(FootballProviderService.is_configured())
-        self.assertFalse(TennisProviderService.is_configured())
+    def test_all_sports_return_clean_unavailable_without_fake_data(self):
+        self.assertFalse(BetfairSportsService.is_configured())
 
-        fb = FootballProviderService.get_matches()
-        self.assertEqual(fb['sport'], 'football')
-        self.assertFalse(fb['providerAvailable'])
-        self.assertEqual(fb['matches'], [])
+        for sport_key in ('cricket', 'football', 'tennis', 'horse-racing', 'greyhound'):
+            feed = BetfairSportsService.get_matches(sport_key)
+            self.assertEqual(feed['sport'], sport_key)
+            self.assertFalse(feed['providerAvailable'])
+            self.assertEqual(feed['matches'], [])
 
-        tn = TennisProviderService.get_matches()
-        self.assertEqual(tn['sport'], 'tennis')
-        self.assertFalse(tn['providerAvailable'])
-        self.assertEqual(tn['matches'], [])
+            res = self.client.get(f'/api/sports/{sport_key}/')
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()['data']['matches'], [])
+            self.assertFalse(res.json()['data']['providerAvailable'])
 
-        res_fb = self.client.get('/api/sports/football/')
-        self.assertEqual(res_fb.status_code, 200)
-        self.assertEqual(res_fb.json()['data']['matches'], [])
+    def test_removed_old_cricket_database_endpoints(self):
+        for route_name in (
+            'sports:cricket-usage',
+            'sports:cricket-search',
+            'sports:cricket-player-stats',
+        ):
+            with self.assertRaises(NoReverseMatch):
+                reverse(route_name)
 
-        res_tn = self.client.get('/api/sports/tennis/')
-        self.assertEqual(res_tn.status_code, 200)
-        self.assertEqual(res_tn.json()['data']['matches'], [])
-
+        res = self.client.get('/api/sports/cricket/players/virat-kohli/')
+        self.assertEqual(res.status_code, 404)

@@ -2,10 +2,10 @@
 Live Video Streaming & Sports Events Service (TVScore Live Integration).
 
 Supports:
-- Authorized iframe live streaming via configurable base URL
+- Direct inline iframe streaming via configurable base URL
   (default: https://tv.tvscore.live/<eventId>).
-- Syncing live & upcoming events from BetfairSportsService (and CricketDatabaseService
-  when configured) into SportsEvent without blocking on provider unavailability.
+- Syncing live & upcoming events strictly from BetfairSportsService into
+  SportsEvent without blocking on provider unavailability.
 - Audit logging via StreamingSession without storing sensitive playback tokens.
 """
 from datetime import timedelta
@@ -42,7 +42,7 @@ class VideoStreamingError(Exception):
 
 
 class VideoStreamingService:
-    """Service layer for Sports Events listing & authorized TVScore live video streaming."""
+    """Service layer for Sports Events listing & TVScore live video streaming."""
 
     CACHE_SYNC_COOLDOWN_KEY = 'sports:provider_sync_cooldown:v1'
 
@@ -59,6 +59,11 @@ class VideoStreamingService:
     def sync_provider_events_to_db(cls, sport_filter: str = 'all') -> int:
         if 'test' in sys.argv or cache.get(cls.CACHE_SYNC_COOLDOWN_KEY):
             return 0
+        if not getattr(settings, 'BETFAIR_VENDOR_ENABLED', True):
+            return 0
+
+        from .betfair_sports_service import BetfairSportsService
+        from .betfair_vendor_client import BetfairVendorError
 
         synced_count = 0
         sports_to_sync: List[str] = (
@@ -67,66 +72,34 @@ class VideoStreamingService:
             else ['cricket', 'football', 'tennis', 'horse-racing', 'greyhound']
         )
 
-        # 1. Sync from Betfair Vendor service across enabled sports
-        if getattr(settings, 'BETFAIR_VENDOR_ENABLED', True):
-            from .betfair_sports_service import BetfairSportsService
-            from .betfair_vendor_client import BetfairVendorError
-
-            had_vendor_error = False
-            for sp in sports_to_sync:
-                try:
-                    feed = BetfairSportsService.get_matches(sp, status_filter='all', refresh=False)
-                except BetfairVendorError:
-                    had_vendor_error = True
-                    continue
-                for item in (feed.get('matches') or [])[:25]:
-                    ext_id = str(item.get('eventId') or '').strip()
-                    if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
-                        continue
-                    home, away = cls._split_match_teams(str(item.get('name') or ''))
-                    st = str(item.get('status') or 'upcoming').lower()
-                    status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.UPCOMING
-                    SportsEvent.objects.update_or_create(
-                        external_event_id=ext_id,
-                        defaults={
-                            'sport': sp,
-                            'tournament': str(item.get('competitionName') or '')[:200],
-                            'home_team': home,
-                            'away_team': away,
-                            'start_time': cls._parse_start_time(item.get('openDate')),
-                            'status': status_val,
-                        },
-                    )
-                    synced_count += 1
-            if had_vendor_error and synced_count == 0:
-                cache.set(cls.CACHE_SYNC_COOLDOWN_KEY, True, timeout=60)
-
-        # 2. Optional Cricket Database supplement if configured
-        from .cricket_service import CricketDatabaseService, SportsProviderError
-
-        if sport_filter in ('all', '', 'cricket') and CricketDatabaseService.is_configured():
+        had_vendor_error = False
+        for sp in sports_to_sync:
             try:
-                feed = CricketDatabaseService.get_matches(refresh=False)
-            except SportsProviderError:
-                feed = {}
+                feed = BetfairSportsService.get_matches(sp, status_filter='all', refresh=False)
+            except BetfairVendorError:
+                had_vendor_error = True
+                continue
             for item in (feed.get('matches') or [])[:25]:
                 ext_id = str(item.get('eventId') or '').strip()
                 if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
                     continue
-                st = str(item.get('status') or 'completed').lower()
-                status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.FINISHED
+                home, away = cls._split_match_teams(str(item.get('name') or ''))
+                st = str(item.get('status') or 'upcoming').lower()
+                status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.UPCOMING
                 SportsEvent.objects.update_or_create(
                     external_event_id=ext_id,
                     defaults={
-                        'sport': 'cricket',
+                        'sport': sp,
                         'tournament': str(item.get('competitionName') or '')[:200],
-                        'home_team': str(item.get('homeTeam') or 'Team 1')[:150],
-                        'away_team': str(item.get('awayTeam') or 'Team 2')[:150],
+                        'home_team': home,
+                        'away_team': away,
                         'start_time': cls._parse_start_time(item.get('openDate')),
                         'status': status_val,
                     },
                 )
                 synced_count += 1
+        if had_vendor_error and synced_count == 0:
+            cache.set(cls.CACHE_SYNC_COOLDOWN_KEY, True, timeout=60)
         return synced_count
 
     @staticmethod
@@ -155,7 +128,6 @@ class VideoStreamingService:
             'provider': provider if configured else 'unconfigured',
             'providerConfigured': configured,
             'streamFormat': 'iframe' if configured else '',
-            'allowedEmbedOrigins': list(getattr(settings, 'SPORTS_STREAMING_ALLOWED_ORIGINS', ['https://aura365.org'])),
         }
 
     @classmethod
@@ -315,7 +287,6 @@ class VideoStreamingService:
             'streamUrl': cls.build_stream_url(event.external_event_id),
             'streamFormat': 'iframe',
             'maxPlayerSizePercentage': 100,
-            'allowedEmbedOrigins': list(getattr(settings, 'SPORTS_STREAMING_ALLOWED_ORIGINS', ['https://aura365.org'])),
             'drm': None,
             'expiresAt': expires_at.isoformat(),
         }
