@@ -40,7 +40,9 @@ class SportsEvent(models.Model):
 
     @property
     def name(self) -> str:
-        return f"{self.home_team} vs {self.away_team}"
+        if self.away_team and self.away_team not in ('Team B', 'Away'):
+            return f"{self.home_team} vs {self.away_team}"
+        return self.home_team
 
     def __str__(self) -> str:
         return f"[{self.sport}] {self.external_event_id} ({self.status})"

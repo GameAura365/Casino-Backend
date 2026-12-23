@@ -68,6 +68,33 @@ class SportsVideoApiTests(TestCase):
         resp_tour = self.client.get('/api/sports/events/?tournament=Premier')
         self.assertEqual(len(resp_tour.data['data']['events']), 1)
 
+        # Legacy Team B / Away synthetic rows must be excluded from listing
+        SportsEvent.objects.create(
+            external_event_id='268416',
+            sport=SportsEvent.SportType.FOOTBALL,
+            tournament='French Ligue 1',
+            home_team='French Ligue 1',
+            away_team='Team B',
+            start_time=self.now,
+            status=SportsEvent.EventStatus.LIVE,
+        )
+        resp_clean = self.client.get('/api/sports/events/')
+        self.assertFalse(any(ev['eventId'] == '268416' for ev in resp_clean.data['data']['events']))
+
+        # Completed / finished filter equivalence
+        SportsEvent.objects.create(
+            external_event_id='1300290724',
+            sport=SportsEvent.SportType.CRICKET,
+            tournament='Test Trophy',
+            home_team='India',
+            away_team='Australia',
+            start_time=self.now - timedelta(days=2),
+            status=SportsEvent.EventStatus.FINISHED,
+        )
+        resp_completed = self.client.get('/api/sports/events/?status=completed')
+        self.assertEqual(len(resp_completed.data['data']['events']), 1)
+        self.assertEqual(resp_completed.data['data']['events'][0]['eventId'], '1300290724')
+
     def test_event_detail_and_invalid_id(self):
         ok = self.client.get('/api/sports/events/1300290721/')
         self.assertEqual(ok.status_code, status.HTTP_200_OK)

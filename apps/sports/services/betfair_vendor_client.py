@@ -107,19 +107,20 @@ def validate_vendor_id(raw_value: Any, field_name: str = 'id') -> str:
 
 
 def split_match_teams(match_name: str, runners: Optional[List[Dict[str, Any]]] = None) -> Tuple[str, str]:
-    """Extract clean Home vs Away labels from vendor match name or runners."""
+    """Extract clean Home vs Away labels without inventing fake Team B placeholders."""
+    raw = str(match_name or '').strip()
+    for sep in (' vs ', ' v ', ' VS ', ' V '):
+        if sep in raw:
+            parts = raw.split(sep, 1)
+            return (parts[0].strip() or raw)[:150], parts[1].strip()[:150]
+
     if runners and len(runners) >= 2:
         r0 = str(runners[0].get('runnerName') or runners[0].get('name') or '').strip()
         r1 = str(runners[1].get('runnerName') or runners[1].get('name') or '').strip()
         if r0 and r1:
             return r0[:150], r1[:150]
 
-    raw = str(match_name or '').strip()
-    for sep in (' vs ', ' v ', ' VS ', ' V '):
-        if sep in raw:
-            parts = raw.split(sep, 1)
-            return (parts[0].strip() or 'Home')[:150], (parts[1].strip() or 'Away')[:150]
-    return (raw or 'Team A')[:150], 'Team B'
+    return (raw or 'Match')[:150], ''
 
 
 def normalize_market_item(item: Dict[str, Any]) -> Dict[str, Any]:

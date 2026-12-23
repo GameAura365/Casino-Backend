@@ -5,7 +5,7 @@ Supports:
 - Direct inline iframe streaming via configurable base URL
   (default: https://tv.tvscore.live/<eventId>).
 - Syncing live & upcoming events strictly from BetfairSportsService into
-  SportsEvent without blocking on provider unavailability.
+  SportsEvent, expiring stale events and never inventing fake Team B / Away teams.
 - Audit logging via StreamingSession without storing sensitive playback tokens.
 """
 from datetime import timedelta
@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import Case, IntegerField, When
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -23,7 +24,7 @@ from apps.sports.models import SportsEvent, StreamingSession
 
 VALID_EVENT_ID_RE = re.compile(r'^[A-Za-z0-9:_-]{3,160}$')
 VALID_SPORTS = ('cricket', 'football', 'tennis', 'horse-racing', 'greyhound')
-VALID_STATUSES = ('live', 'upcoming', 'finished', 'cancelled')
+VALID_STATUSES = ('live', 'upcoming', 'finished', 'completed', 'cancelled')
 
 
 class VideoStreamingError(Exception):
@@ -52,12 +53,28 @@ class VideoStreamingService:
         for sep in (' vs ', ' v ', ' VS ', ' V '):
             if sep in raw:
                 left, right = raw.split(sep, 1)
-                return (left.strip()[:150] or 'Team A', right.strip()[:150] or 'Team B')
-        return (raw[:150] or 'Home', 'Away')
+                return (left.strip()[:150] or raw[:150]), right.strip()[:150]
+        return (raw[:150] or 'Match'), ''
+
+    @classmethod
+    def _expire_and_clean_stale_events(cls) -> None:
+        cutoff = timezone.now() - timedelta(hours=12)
+        SportsEvent.objects.filter(
+            status=SportsEvent.EventStatus.LIVE,
+            start_time__lt=cutoff,
+        ).update(status=SportsEvent.EventStatus.FINISHED)
+        # Purge legacy synthetic Team B / Away rows with no streaming sessions
+        SportsEvent.objects.filter(
+            away_team__in=['Team B', 'Away'],
+            streaming_sessions__isnull=True,
+        ).delete()
 
     @classmethod
     def sync_provider_events_to_db(cls, sport_filter: str = 'all') -> int:
-        if 'test' in sys.argv or cache.get(cls.CACHE_SYNC_COOLDOWN_KEY):
+        if 'test' in sys.argv:
+            return 0
+        cls._expire_and_clean_stale_events()
+        if cache.get(cls.CACHE_SYNC_COOLDOWN_KEY):
             return 0
         if not getattr(settings, 'BETFAIR_VENDOR_ENABLED', True):
             return 0
@@ -79,13 +96,18 @@ class VideoStreamingService:
             except BetfairVendorError:
                 had_vendor_error = True
                 continue
-            for item in (feed.get('matches') or [])[:25]:
+            for item in (feed.get('matches') or [])[:30]:
                 ext_id = str(item.get('eventId') or '').strip()
                 if not ext_id or not VALID_EVENT_ID_RE.match(ext_id):
                     continue
                 home, away = cls._split_match_teams(str(item.get('name') or ''))
                 st = str(item.get('status') or 'upcoming').lower()
-                status_val = st if st in VALID_STATUSES else SportsEvent.EventStatus.UPCOMING
+                if st == 'completed':
+                    status_val = SportsEvent.EventStatus.FINISHED
+                elif st in ('live', 'upcoming', 'finished', 'cancelled'):
+                    status_val = st
+                else:
+                    status_val = SportsEvent.EventStatus.UPCOMING
                 SportsEvent.objects.update_or_create(
                     external_event_id=ext_id,
                     defaults={
@@ -159,15 +181,26 @@ class VideoStreamingService:
 
         cls.sync_provider_events_to_db(norm_sport)
 
-        qs = SportsEvent.objects.all()
+        qs = SportsEvent.objects.exclude(away_team__in=['Team B', 'Away'])
         if norm_sport in VALID_SPORTS:
             qs = qs.filter(sport=norm_sport)
-        if norm_status in VALID_STATUSES:
+        if norm_status in ('finished', 'completed'):
+            qs = qs.filter(status__in=[SportsEvent.EventStatus.FINISHED, 'completed'])
+        elif norm_status in ('live', 'upcoming', 'cancelled'):
             qs = qs.filter(status=norm_status)
         if norm_date:
             qs = qs.filter(start_time__date=norm_date)
         if norm_tournament:
             qs = qs.filter(tournament__icontains=norm_tournament)
+
+        qs = qs.annotate(
+            _status_rank=Case(
+                When(status=SportsEvent.EventStatus.LIVE, then=0),
+                When(status=SportsEvent.EventStatus.UPCOMING, then=1),
+                default=2,
+                output_field=IntegerField(),
+            )
+        ).order_by('_status_rank', '-start_time', 'id')
 
         events = list(qs[:100])
         return {

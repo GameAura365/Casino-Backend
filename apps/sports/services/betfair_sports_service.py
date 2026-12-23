@@ -8,7 +8,7 @@ Parameterized via SPORT_SPECS so there is zero duplicated code across sports:
 - Horse Racing (`7`): racingSeriesList, racingMatchList, racingMarketList, betfairRacingOdds, Results
 - Greyhound (`4339`): racingSeriesList, racingMatchList, racingMarketList, betfairRacingOdds, Results
 """
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
@@ -123,9 +123,14 @@ def _derive_match_status(open_date: Any, *, is_inplay: bool = False, has_results
     if is_inplay:
         return 'live'
     dt = _parse_open_date(open_date)
-    if dt is not None and dt <= datetime.now(dt_timezone.utc):
+    if dt is None:
+        return 'upcoming'
+    now = datetime.now(dt_timezone.utc)
+    if dt > now:
+        return 'upcoming'
+    if (now - dt) <= timedelta(hours=12):
         return 'live'
-    return 'upcoming'
+    return 'completed'
 
 
 def _classify_cricket_tier(competition_name: str, region: str) -> str:
