@@ -8,6 +8,7 @@ Parameterized via SPORT_SPECS so there is zero duplicated code across sports:
 - Horse Racing (`7`): racingSeriesList, racingMatchList, racingMarketList, betfairRacingOdds, Results
 - Greyhound (`4339`): racingSeriesList, racingMatchList, racingMarketList, betfairRacingOdds, Results
 """
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,6 +16,10 @@ from django.conf import settings
 
 from .betfair_vendor_client import BetfairVendorClient, BetfairVendorError, split_match_teams
 from .streaming_service import VideoStreamingService
+
+MAX_INLINE_ODDS_EVENTS = 20
+MAX_INLINE_RACING_EVENTS = 8
+_DRAW_NAMES = frozenset({'the draw', 'draw', 'x'})
 
 SPORT_SPECS: Dict[str, Dict[str, Any]] = {
     'cricket': {
@@ -117,20 +122,39 @@ def _parse_open_date(raw: Any) -> Optional[datetime]:
     return dt
 
 
-def _derive_match_status(open_date: Any, *, is_inplay: bool = False, has_results: bool = False) -> str:
-    if has_results:
+def _derive_match_status(
+    open_date: Any,
+    *,
+    is_inplay: bool = False,
+    has_results: bool = False,
+    market_status: str = '',
+) -> str:
+    if has_results or str(market_status or '').strip().upper() == 'CLOSED':
+        return 'completed'
+    dt = _parse_open_date(open_date)
+    if dt is None:
+        return 'live' if is_inplay else 'upcoming'
+    now = datetime.now(dt_timezone.utc)
+    # Never let stale events / season outrights (>12h past start) stay marked live.
+    if (now - dt) > timedelta(hours=12):
         return 'completed'
     if is_inplay:
         return 'live'
-    dt = _parse_open_date(open_date)
-    if dt is None:
-        return 'upcoming'
-    now = datetime.now(dt_timezone.utc)
     if dt > now:
         return 'upcoming'
-    if (now - dt) <= timedelta(hours=12):
-        return 'live'
-    return 'completed'
+    return 'live'
+
+
+def _match_sort_key(item: Dict[str, Any]) -> Tuple[int, float, str]:
+    """Order All matches cleanly: today live (asc) -> upcoming (asc) -> completed (most recent first)."""
+    status_val = item.get('status') or 'upcoming'
+    rank = {'live': 0, 'upcoming': 1, 'completed': 2}.get(status_val, 9)
+    dt = _parse_open_date(item.get('openDate'))
+    if rank == 2:
+        ts = -(dt.timestamp()) if dt is not None else 0.0
+    else:
+        ts = dt.timestamp() if dt is not None else float('inf')
+    return (rank, ts, str(item.get('eventId') or ''))
 
 
 def _classify_cricket_tier(competition_name: str, region: str) -> str:
@@ -223,9 +247,6 @@ class BetfairSportsService:
                 continue
 
             status_val = _derive_match_status(m.get('openDate'))
-            if st_filter != 'all' and status_val != st_filter:
-                continue
-
             tier = _classify_cricket_tier(comp_name, m.get('competitionRegion', '')) if sport_key == 'cricket' else 'all'
             if sport_key == 'cricket' and tr_filter in ('international', 'domestic') and tier != tr_filter:
                 continue
@@ -240,8 +261,19 @@ class BetfairSportsService:
                 }
             )
 
-        status_rank = {'live': 0, 'upcoming': 1, 'completed': 2}
-        normalized_matches.sort(key=lambda item: (status_rank.get(item.get('status'), 9), item.get('openDate') or '9999'))
+        normalized_matches.sort(key=_match_sort_key)
+
+        cls._hydrate_match_rows(
+            normalized_matches,
+            is_racing=is_racing,
+            has_bookmaker_fancy=bool(spec['has_bookmaker_fancy']),
+            refresh=refresh,
+        )
+
+        if st_filter != 'all':
+            normalized_matches = [m for m in normalized_matches if m.get('status') == st_filter]
+
+        normalized_matches.sort(key=_match_sort_key)
 
         return {
             'sport': sport_key,
@@ -256,6 +288,210 @@ class BetfairSportsService:
             },
             'notice': None if matched_live else f'Using default sportId={sport_id} (eventList fallback).',
         }
+
+    @staticmethod
+    def _pick_primary_market(markets: List[Dict[str, Any]], *, is_racing: bool) -> Optional[Dict[str, Any]]:
+        if not markets:
+            return None
+        if is_racing:
+            return markets[0]
+        for m in markets:
+            if str(m.get('marketName') or '').strip().lower() == 'match odds':
+                return m
+        for m in markets:
+            if 'match odds' in str(m.get('marketName') or '').strip().lower():
+                return m
+        return markets[0]
+
+    @staticmethod
+    def _build_inline_slot(runner: Dict[str, Any], odds_runner: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        back_list = (odds_runner or {}).get('availableToBack') or []
+        lay_list = (odds_runner or {}).get('availableToLay') or []
+        return {
+            'selectionId': runner.get('selectionId'),
+            'runnerName': str(runner.get('runnerName') or '').strip(),
+            'status': (odds_runner or {}).get('status') or 'ACTIVE',
+            'back': back_list[0] if back_list else None,
+            'lay': lay_list[0] if lay_list else None,
+        }
+
+    @classmethod
+    def _extract_inline_odds(
+        cls,
+        match: Dict[str, Any],
+        market: Dict[str, Any],
+        odds: Optional[Dict[str, Any]],
+        *,
+        has_bookmaker_fancy: bool,
+    ) -> Optional[Dict[str, Any]]:
+        runners = list(market.get('runners') or [])
+        if not runners:
+            return None
+
+        odds_runners = {
+            str(r.get('selectionId')): r
+            for r in (odds or {}).get('runners', [])
+            if r.get('selectionId') is not None
+        }
+
+        slot_1: Optional[Dict[str, Any]] = None
+        slot_x: Optional[Dict[str, Any]] = None
+        slot_2: Optional[Dict[str, Any]] = None
+        non_draw: List[Dict[str, Any]] = []
+
+        home_low = str(match.get('homeTeam') or '').strip().lower()
+        away_low = str(match.get('awayTeam') or '').strip().lower()
+
+        for r in runners:
+            rname = str(r.get('runnerName') or '').strip()
+            rname_low = rname.lower()
+            slot = cls._build_inline_slot(r, odds_runners.get(str(r.get('selectionId'))))
+            if rname_low in _DRAW_NAMES or str(r.get('selectionId')) == '58805':
+                slot_x = slot
+            else:
+                non_draw.append(slot)
+
+        if len(non_draw) >= 1 and away_low and non_draw[0]['runnerName'].lower() == away_low and len(non_draw) >= 2:
+            slot_1, slot_2 = non_draw[1], non_draw[0]
+        else:
+            if home_low:
+                for candidate in non_draw:
+                    if candidate['runnerName'].lower() == home_low:
+                        slot_1 = candidate
+                        break
+            if away_low:
+                for candidate in non_draw:
+                    if candidate is not slot_1 and candidate['runnerName'].lower() == away_low:
+                        slot_2 = candidate
+                        break
+            remaining = [c for c in non_draw if c is not slot_1 and c is not slot_2]
+            if slot_1 is None and remaining:
+                slot_1 = remaining.pop(0)
+            if slot_2 is None and remaining:
+                slot_2 = remaining.pop(0)
+
+        market_count = int(match.get('marketCount') or 0)
+        return {
+            'marketId': market['marketId'],
+            'marketName': market.get('marketName') or 'Match Odds',
+            'marketStatus': (odds or {}).get('status') or 'OPEN',
+            'inplay': bool((odds or {}).get('inplay', False)),
+            'hasFancy': bool(has_bookmaker_fancy and market_count > 1),
+            'hasBookmaker': bool(has_bookmaker_fancy and market_count >= 1),
+            'slots': {
+                '1': slot_1,
+                'X': slot_x,
+                '2': slot_2,
+            },
+        }
+
+    @classmethod
+    def _hydrate_match_rows(
+        cls,
+        matches: List[Dict[str, Any]],
+        *,
+        is_racing: bool,
+        has_bookmaker_fancy: bool,
+        refresh: bool = False,
+    ) -> None:
+        """
+        Safely attach primary market 1/X/2 inline odds and check betfairResults/CLOSED status
+        on top visible match rows so settled matches immediately move to 'completed'.
+        """
+        for m in matches:
+            m.setdefault('inlineOdds', None)
+
+        limit = MAX_INLINE_RACING_EVENTS if is_racing else MAX_INLINE_ODDS_EVENTS
+        targets = [m for m in matches[:limit] if m.get('eventId')]
+        if not targets:
+            return
+
+        market_fn = BetfairVendorClient.get_racing_market_list if is_racing else BetfairVendorClient.get_market_list
+        primary_by_event: Dict[str, Dict[str, Any]] = {}
+
+        def _fetch_primary(ev_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+            markets = market_fn(ev_id, refresh=refresh)
+            return ev_id, cls._pick_primary_market(markets, is_racing=is_racing)
+
+        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            futures = [pool.submit(_fetch_primary, str(m['eventId'])) for m in targets]
+            for fut in as_completed(futures):
+                try:
+                    ev_id, primary = fut.result()
+                    if primary and primary.get('marketId'):
+                        primary_by_event[ev_id] = primary
+                except (BetfairVendorError, Exception):
+                    continue
+
+        if not primary_by_event:
+            return
+
+        market_ids = list({p['marketId'] for p in primary_by_event.values() if p.get('marketId')})
+        odds_by_market: Dict[str, Dict[str, Any]] = {}
+        results_by_market: Dict[str, Dict[str, Any]] = {}
+
+        def _safe_load_odds():
+            nonlocal odds_by_market
+            try:
+                odds_by_market = BetfairVendorClient._load_odds(market_ids, is_racing=is_racing, refresh=refresh)
+            except (BetfairVendorError, Exception):
+                odds_by_market = {}
+
+        def _safe_load_results():
+            nonlocal results_by_market
+            try:
+                for res_item in BetfairVendorClient.get_betfair_results(market_ids, refresh=refresh):
+                    mid = str(res_item.get('marketId') or '').strip()
+                    if mid:
+                        results_by_market[mid] = res_item
+            except (BetfairVendorError, Exception):
+                results_by_market = {}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_odds = pool.submit(_safe_load_odds)
+            f_res = pool.submit(_safe_load_results)
+            f_odds.result()
+            f_res.result()
+
+        for m in targets:
+            ev_id = str(m['eventId'])
+            primary = primary_by_event.get(ev_id)
+            if not primary:
+                continue
+            mid = primary['marketId']
+            odds = odds_by_market.get(mid)
+            res = results_by_market.get(mid)
+            has_declared_result = bool(res and (res.get('winnerSelectionId') or res.get('isRefund')))
+            market_status = str((odds or {}).get('status') or '')
+
+            m['inlineOdds'] = cls._extract_inline_odds(
+                m,
+                primary,
+                odds,
+                has_bookmaker_fancy=has_bookmaker_fancy,
+            )
+            m['status'] = _derive_match_status(
+                m.get('openDate'),
+                is_inplay=bool((odds or {}).get('inplay', False)),
+                has_results=has_declared_result,
+                market_status=market_status,
+            )
+            if has_declared_result and res:
+                if res.get('isRefund'):
+                    m['result'] = 'Match Void / Refunded'
+                elif res.get('winnerSelectionId'):
+                    win_id = str(res['winnerSelectionId'])
+                    winner_name = next(
+                        (
+                            str(r.get('runnerName') or '').strip()
+                            for r in primary.get('runners') or []
+                            if str(r.get('selectionId')) == win_id
+                        ),
+                        '',
+                    )
+                    m['winnerSelectionId'] = win_id
+                    if winner_name:
+                        m['result'] = f'Winner: {winner_name}'
 
     @classmethod
     def get_match_detail(
@@ -281,10 +517,14 @@ class BetfairSportsService:
         fancy_results: List[Dict[str, Any]] = market_bundle['fancyResults']
 
         open_date = primary.get('openDate') or primary.get('marketStartTime')
+        primary_market_status = ''
+        if market_bundle.get('markets'):
+            primary_market_status = str(market_bundle['markets'][0].get('marketStatus') or '')
         status_val = _derive_match_status(
             open_date,
             is_inplay=market_bundle['is_inplay'],
             has_results=market_bundle['has_results'],
+            market_status=primary_market_status,
         )
         event_name = primary.get('eventName') or ''
         runners_for_name = primary.get('runners') or []

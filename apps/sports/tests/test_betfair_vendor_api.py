@@ -321,7 +321,13 @@ class BetfairVendorDocumentIntegrationTests(TestCase):
             # Cricket feed + detail (with bookmaker & fancy)
             cr = self.client.get('/api/sports/cricket/')
             self.assertEqual(cr.status_code, 200)
-            self.assertEqual(cr.data['data']['matches'][0]['eventId'], '35864644')
+            cr_match = cr.data['data']['matches'][0]
+            self.assertEqual(cr_match['eventId'], '35864644')
+            self.assertEqual(cr_match['status'], 'completed')
+            self.assertEqual(cr_match['result'], 'Winner: Southern Brave')
+            self.assertIsNotNone(cr_match['inlineOdds'])
+            self.assertEqual(cr_match['inlineOdds']['slots']['1']['back']['price'], 2.4)
+            self.assertEqual(cr_match['inlineOdds']['slots']['2']['back']['price'], 1.74)
 
             cr_det = self.client.get('/api/sports/cricket/35864644/')
             self.assertEqual(cr_det.status_code, 200)
@@ -461,4 +467,90 @@ class BetfairVendorDocumentIntegrationTests(TestCase):
             self.assertEqual(fancy_list[0]['fancyName'], '10 Over Runs AS(AS vs ST)')
             self.assertEqual(fancy_list[0]['decisionRun'], 84)
             self.assertTrue(fancy_list[0]['isDeclare'])
+
+    def test_match_ordering_today_live_then_upcoming_then_completed_and_winner_moves_to_completed(self):
+        from datetime import datetime, timedelta, timezone as dt_timezone
+
+        now = datetime.now(dt_timezone.utc)
+        live_iso = (now - timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        settled_today_iso = (now - timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        upcoming_iso = (now + timedelta(hours=3)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        old_iso = (now - timedelta(days=12)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        def ordering_dispatch(endpoint: str, params=None, cache_ttl=None, refresh=False, **kwargs):
+            ep = endpoint.lstrip('/')
+            params = params or {}
+            if ep == 'eventList':
+                return [{'eventType': {'id': '4', 'name': 'Cricket'}, 'marketCount': 10}]
+            if ep == 'seriesList':
+                return [{'competition': {'id': '12267948', 'name': 'Test Cup'}, 'competitionRegion': 'INTL', 'marketCount': 4}]
+            if ep == 'matchList':
+                return [
+                    {'event': {'id': 'ev-old', 'name': 'Old Outright 12 Days', 'openDate': old_iso}, 'marketCount': 2},
+                    {'event': {'id': 'ev-up', 'name': 'Upcoming Match', 'openDate': upcoming_iso}, 'marketCount': 2},
+                    {'event': {'id': 'ev-won', 'name': 'Today Settled Winner', 'openDate': settled_today_iso}, 'marketCount': 2},
+                    {'event': {'id': 'ev-live', 'name': 'Today Live Ongoing', 'openDate': live_iso}, 'marketCount': 2},
+                ]
+            if ep == 'marketList':
+                eid = params.get('eventId')
+                return [{
+                    'marketId': f'1.{eid}',
+                    'event': {'id': eid, 'name': f'Match {eid}', 'openDate': live_iso},
+                    'marketName': 'Match Odds',
+                    'runners': [
+                        {'selectionId': 101, 'runnerName': 'Team Alpha', 'sortPriority': 1},
+                        {'selectionId': 102, 'runnerName': 'Team Beta', 'sortPriority': 2},
+                    ],
+                }]
+            if ep == 'betfairOdds':
+                mids = [x for x in str(params.get('marketIds') or '').split(',') if x]
+                return [
+                    {
+                        'marketId': mid,
+                        'status': 'OPEN',
+                        # Stale outright also claims inplay=True; age > 12h must still classify completed.
+                        'inplay': mid in ('1.ev-live', '1.ev-old'),
+                        'runners': [
+                            {'selectionId': 101, 'status': 'ACTIVE', 'ex': {'availableToBack': [{'price': 1.8, 'size': 50}], 'availableToLay': [{'price': 1.85, 'size': 50}]}},
+                            {'selectionId': 102, 'status': 'ACTIVE', 'ex': {'availableToBack': [{'price': 2.1, 'size': 50}], 'availableToLay': [{'price': 2.2, 'size': 50}]}},
+                        ],
+                    }
+                    for mid in mids
+                ]
+            if ep == 'betfairResults':
+                return [
+                    {
+                        'marketId': '1.ev-won',
+                        'eventId': 'ev-won',
+                        'marketType': 'Match Odds',
+                        'winnerSelectionId': '101',
+                        'status': True,
+                        'isRefund': False,
+                        'sport': 'Cricket',
+                    }
+                ]
+            return []
+
+        with patch.object(BetfairVendorClient, '_request_json', side_effect=ordering_dispatch):
+            all_res = self.client.get('/api/sports/cricket/?refresh=1')
+            self.assertEqual(all_res.status_code, 200)
+            all_matches = all_res.data['data']['matches']
+            self.assertEqual(
+                [m['eventId'] for m in all_matches],
+                ['ev-live', 'ev-up', 'ev-won', 'ev-old'],
+            )
+            self.assertEqual(
+                [m['status'] for m in all_matches],
+                ['live', 'upcoming', 'completed', 'completed'],
+            )
+            self.assertEqual(all_matches[2]['result'], 'Winner: Team Alpha')
+
+            live_res = self.client.get('/api/sports/cricket/?status=live&refresh=1')
+            self.assertEqual([m['eventId'] for m in live_res.data['data']['matches']], ['ev-live'])
+
+            comp_res = self.client.get('/api/sports/cricket/?status=completed&refresh=1')
+            self.assertEqual(
+                [m['eventId'] for m in comp_res.data['data']['matches']],
+                ['ev-won', 'ev-old'],
+            )
 

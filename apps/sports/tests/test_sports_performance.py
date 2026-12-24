@@ -56,8 +56,9 @@ class SportsPerformanceTests(SimpleTestCase):
         self.assertEqual(len(conn.requests), 3)
         self.assertFalse(conn.closed)
 
+    @override_settings(BETFAIR_FANCY_RESULT_URL='')
     def test_fetch_event_bundle_loads_all_feeds(self):
-        def _mock_request(endpoint, params=None, cache_ttl=None, refresh=False):
+        def _mock_request(endpoint, params=None, cache_ttl=None, refresh=False, **kwargs):
             if endpoint == 'marketList':
                 return [
                     {
