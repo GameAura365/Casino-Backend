@@ -13,13 +13,74 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
+from django.core.cache import cache
 
+from apps.sports.models import SportsMatchVisibility
 from .betfair_vendor_client import BetfairVendorClient, BetfairVendorError, split_match_teams
 from .streaming_service import VideoStreamingService
 
 MAX_INLINE_ODDS_EVENTS = 20
 MAX_INLINE_RACING_EVENTS = 8
 _DRAW_NAMES = frozenset({'the draw', 'draw', 'x'})
+VISIBILITY_VERSION_CACHE_KEY = 'sports:visibility_version'
+
+
+def get_visibility_version() -> int:
+    try:
+        return int(cache.get(VISIBILITY_VERSION_CACHE_KEY) or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def bump_visibility_version() -> int:
+    next_ver = get_visibility_version() + 1
+    cache.set(VISIBILITY_VERSION_CACHE_KEY, next_ver, timeout=None)
+    return next_ver
+
+
+def get_disabled_event_ids(sport_key: Optional[str] = None) -> set[str]:
+    qs = SportsMatchVisibility.objects.filter(is_enabled=False)
+    if sport_key:
+        qs = qs.filter(sport=sport_key)
+    return {str(eid).strip() for eid in qs.values_list('external_event_id', flat=True) if str(eid).strip()}
+
+
+def is_event_enabled(event_id: str) -> bool:
+    clean_id = str(event_id or '').strip()
+    if not clean_id:
+        return False
+    return not SportsMatchVisibility.objects.filter(
+        external_event_id=clean_id,
+        is_enabled=False,
+    ).exists()
+
+
+def set_match_visibility(
+    event_id: str,
+    *,
+    sport_key: str,
+    is_enabled: bool,
+    match_name: str = '',
+    actor=None,
+) -> Dict[str, Any]:
+    clean_id = str(event_id or '').strip()[:128]
+    obj, _ = SportsMatchVisibility.objects.update_or_create(
+        external_event_id=clean_id,
+        defaults={
+            'sport': sport_key,
+            'match_name': str(match_name or '').strip()[:255],
+            'is_enabled': bool(is_enabled),
+            'updated_by': actor if getattr(actor, 'is_authenticated', False) else None,
+        },
+    )
+    bump_visibility_version()
+    return {
+        'eventId': obj.external_event_id,
+        'sport': obj.sport,
+        'matchName': obj.match_name,
+        'isEnabled': bool(obj.is_enabled),
+        'updatedAt': obj.updated_at.isoformat() if obj.updated_at else None,
+    }
 
 SPORT_SPECS: Dict[str, Dict[str, Any]] = {
     'cricket': {
@@ -196,6 +257,7 @@ class BetfairSportsService:
         status_filter: str = 'all',
         tier_filter: str = 'all',
         refresh: bool = False,
+        include_disabled: bool = False,
     ) -> Dict[str, Any]:
         spec = SPORT_SPECS[sport_key]
         is_racing = bool(spec['is_racing'])
@@ -240,8 +302,15 @@ class BetfairSportsService:
             for c in series
         ]
 
+        disabled_ids = get_disabled_event_ids(sport_key)
+
         normalized_matches: List[Dict[str, Any]] = []
         for m in raw_matches:
+            ev_id = str(m.get('eventId') or '').strip()
+            is_enabled = ev_id not in disabled_ids
+            if not include_disabled and not is_enabled:
+                continue
+
             comp_name = m.get('competitionName') or ''
             if tf and tf not in comp_name.lower() and tf not in m.get('name', '').lower():
                 continue
@@ -258,6 +327,7 @@ class BetfairSportsService:
                     'sportId': sport_id,
                     'tier': tier,
                     'status': status_val,
+                    'isEnabled': is_enabled,
                 }
             )
 
@@ -500,7 +570,14 @@ class BetfairSportsService:
         event_id: str,
         *,
         refresh: bool = False,
+        include_disabled: bool = False,
     ) -> Dict[str, Any]:
+        if not include_disabled and not is_event_enabled(event_id):
+            raise BetfairVendorError(
+                'This match is currently disabled by admin.',
+                code='MATCH_DISABLED',
+                status_code=403,
+            )
         spec = SPORT_SPECS[sport_key]
         is_racing = bool(spec['is_racing'])
         # Fetch all event feeds in parallel waves; bookmaker/fancy are optional.

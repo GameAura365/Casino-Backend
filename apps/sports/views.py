@@ -25,6 +25,10 @@ from .services import (
     VideoStreamingError,
     VideoStreamingService,
 )
+from .services.betfair_sports_service import (
+    get_visibility_version,
+    set_match_visibility,
+)
 
 logger = logging.getLogger('apps.sports')
 
@@ -148,8 +152,9 @@ class SportMatchListView(APIView):
         tier_filter = str(request.query_params.get('tier') or 'all').strip()
         refresh = _is_truthy(request.query_params.get('refresh'))
 
+        vis_version = get_visibility_version()
         cache_key = (
-            f'sports:view:matches:{self.sport_key}:{competition_id}:'
+            f'sports:view:matches:{self.sport_key}:v{vis_version}:{competition_id}:'
             f'{tournament}:{status_filter}:{tier_filter}'
         )
         try:
@@ -192,8 +197,9 @@ class SportMatchDetailView(APIView):
                 status_code=404,
             )
 
+        vis_version = get_visibility_version()
         refresh = _is_truthy(request.query_params.get('refresh'))
-        cache_key = f'sports:view:detail:{self.sport_key}:{event_id}'
+        cache_key = f'sports:view:detail:{self.sport_key}:v{vis_version}:{event_id}'
         try:
             payload = _cached_sports_payload(
                 cache_key,
@@ -558,3 +564,119 @@ class SportsBetAdminSettleView(APIView):
                 message=f"Settled {res['settledCount']} sports bet(s).",
             )
         )
+
+
+class AdminSportsMatchesView(APIView):
+    """
+    GET /api/sports/admin/matches/?sport=cricket&status=live
+    GET /api/sports/admin/matches/<sport_key>/
+    Admin endpoint returning all matches (including disabled ones) with `isEnabled` flag
+    for Cricket, Tennis, and Football toggles.
+    """
+
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, sport_key: str = ''):
+        resolved_sport = str(sport_key or request.query_params.get('sport') or 'cricket').strip().lower()
+        if resolved_sport == 'soccer':
+            resolved_sport = 'football'
+        if resolved_sport not in BETFAIR_SUPPORTED_SPORTS:
+            return standard_response(
+                success=False,
+                message=f"Unsupported sport '{resolved_sport}'.",
+                status_code=404,
+            )
+
+        status_filter = str(request.query_params.get('status') or 'live').strip().lower()
+        refresh = _is_truthy(request.query_params.get('refresh'))
+        try:
+            payload = BetfairSportsService.get_matches(
+                resolved_sport,
+                status_filter=status_filter,
+                refresh=refresh,
+                include_disabled=True,
+            )
+        except BetfairVendorError as exc:
+            return _provider_error_response(exc)
+
+        matches = payload.get('matches') or []
+        disabled_count = sum(1 for m in matches if m.get('isEnabled') is False)
+        return _no_cache(
+            standard_response(
+                data={
+                    **payload,
+                    'statusFilter': status_filter,
+                    'totalCount': len(matches),
+                    'enabledCount': len(matches) - disabled_count,
+                    'disabledCount': disabled_count,
+                },
+                message=f'Admin {resolved_sport.replace("-", " ").title()} matches retrieved successfully.',
+            )
+        )
+
+
+class AdminSportsMatchVisibilityView(APIView):
+    """
+    POST / PATCH /api/sports/admin/matches/<event_id>/visibility/
+    Allows Admin to disable or enable a match on the User Panel (default enabled).
+    """
+
+    permission_classes = [IsAdminRole]
+
+    def _update_visibility(self, request, event_id: str):
+        clean_id = str(event_id or '').strip()
+        if not clean_id:
+            return standard_response(
+                success=False,
+                message='Invalid eventId.',
+                errors={'code': 'INVALID_EVENT_ID'},
+                status_code=400,
+            )
+
+        body = request.data if isinstance(request.data, dict) else {}
+        if 'isEnabled' not in body and 'is_enabled' not in body:
+            return standard_response(
+                success=False,
+                message="Field 'isEnabled' (boolean) is required.",
+                errors={'code': 'MISSING_FIELDS'},
+                status_code=400,
+            )
+
+        raw_enabled = body['isEnabled'] if 'isEnabled' in body else body['is_enabled']
+        if isinstance(raw_enabled, bool):
+            is_enabled = raw_enabled
+        else:
+            is_enabled = _is_truthy(raw_enabled)
+
+        sport_key = str(body.get('sport') or 'cricket').strip().lower().replace('_', '-')
+        if sport_key == 'soccer':
+            sport_key = 'football'
+        if sport_key not in BETFAIR_SUPPORTED_SPORTS:
+            return standard_response(
+                success=False,
+                message=f"Unsupported sport '{sport_key}'.",
+                errors={'code': 'INVALID_SPORT'},
+                status_code=400,
+            )
+
+        match_name = str(body.get('matchName') or body.get('match_name') or '').strip()
+        result = set_match_visibility(
+            clean_id,
+            sport_key=sport_key,
+            is_enabled=is_enabled,
+            match_name=match_name,
+            actor=request.user,
+        )
+        action_label = 'enabled' if result['isEnabled'] else 'disabled'
+        return _no_cache(
+            standard_response(
+                data=result,
+                message=f"Match {result['eventId']} {action_label} successfully.",
+            )
+        )
+
+    def post(self, request, event_id: str):
+        return self._update_visibility(request, event_id)
+
+    def patch(self, request, event_id: str):
+        return self._update_visibility(request, event_id)

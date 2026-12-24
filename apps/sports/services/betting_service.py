@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from apps.sports.models import SportsBet, SportsEvent
+from apps.sports.models import SportsBet, SportsEvent, SportsMatchVisibility
 from apps.wallets.models import WalletTransaction
 from apps.wallets.services import (
     InsufficientBalanceException,
@@ -118,6 +118,16 @@ class SportsBettingService:
                     'eventId, marketId, selectionId, and runnerName are required.',
                     code='MISSING_FIELDS',
                     status_code=400,
+                )
+
+            if SportsMatchVisibility.objects.filter(
+                external_event_id=event_id,
+                is_enabled=False,
+            ).exists():
+                raise SportsBetError(
+                    f"Match '{event_name or event_id}' is currently disabled by admin.",
+                    code='MATCH_DISABLED',
+                    status_code=403,
                 )
 
             stake = _to_decimal(item.get('stake'), 'stake')

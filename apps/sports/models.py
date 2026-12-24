@@ -173,3 +173,38 @@ class SportsBet(models.Model):
     def __str__(self) -> str:
         return f"Bet#{self.id} {self.user.username} {self.bet_side} {self.runner_name} @ {self.odds} ({self.status})"
 
+
+class SportsMatchVisibility(models.Model):
+    """
+    Stores admin visibility overrides for sports exchange matches.
+    All external matches default to enabled (`is_enabled=True`) unless explicitly disabled here.
+    """
+
+    external_event_id = models.CharField(max_length=128, unique=True, db_index=True)
+    sport = models.CharField(
+        max_length=24,
+        choices=SportsEvent.SportType.choices,
+        db_index=True,
+    )
+    match_name = models.CharField(max_length=255, blank=True, default='')
+    is_enabled = models.BooleanField(default=True, db_index=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_sports_visibility',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+        indexes = [
+            models.Index(fields=['sport', 'is_enabled']),
+        ]
+
+    def __str__(self) -> str:
+        state = 'ENABLED' if self.is_enabled else 'DISABLED'
+        return f"[{self.sport}] {self.external_event_id} ({state})"
+

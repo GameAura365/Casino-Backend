@@ -554,3 +554,96 @@ class BetfairVendorDocumentIntegrationTests(TestCase):
                 ['ev-won', 'ev-old'],
             )
 
+    def test_admin_match_visibility_toggle_hides_disabled_match_from_user_panel(self):
+        admin_user = User.objects.create_user(
+            username='bf_admin',
+            email='bf_admin@example.com',
+            phone='9622222222',
+            password='Password@123',
+            role='ADMIN',
+        )
+
+        with patch.object(BetfairVendorClient, '_request_json', side_effect=_mock_vendor_dispatch):
+            # Regular user cannot access admin match toggle endpoints
+            self.client.force_authenticate(user=self.player)
+            forbidden = self.client.get('/api/sports/admin/matches/cricket/?status=all')
+            self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+            # Default state: all matches enabled and visible on User Panel
+            user_feed = self.client.get('/api/sports/cricket/')
+            self.assertEqual(user_feed.status_code, 200)
+            self.assertEqual(len(user_feed.data['data']['matches']), 1)
+            self.assertTrue(user_feed.data['data']['matches'][0]['isEnabled'])
+
+            # Admin views matches and disables event '35864644'
+            self.client.force_authenticate(user=admin_user)
+            adm_list = self.client.get('/api/sports/admin/matches/cricket/?status=all')
+            self.assertEqual(adm_list.status_code, 200)
+            self.assertEqual(adm_list.data['data']['enabledCount'], 1)
+            self.assertEqual(adm_list.data['data']['disabledCount'], 0)
+
+            dis_res = self.client.post(
+                '/api/sports/admin/matches/35864644/visibility/',
+                {
+                    'sport': 'cricket',
+                    'matchName': 'Southern Brave v MI London',
+                    'isEnabled': False,
+                },
+                format='json',
+            )
+            self.assertEqual(dis_res.status_code, 200)
+            self.assertFalse(dis_res.data['data']['isEnabled'])
+
+            # Admin list still shows disabled match with isEnabled=False
+            adm_after = self.client.get('/api/sports/admin/matches/cricket/?status=all')
+            self.assertEqual(adm_after.status_code, 200)
+            self.assertEqual(adm_after.data['data']['disabledCount'], 1)
+            self.assertFalse(adm_after.data['data']['matches'][0]['isEnabled'])
+
+            # User Panel immediately hides the disabled match (no cached stale match)
+            self.client.force_authenticate(user=self.player)
+            user_after = self.client.get('/api/sports/cricket/')
+            self.assertEqual(user_after.status_code, 200)
+            self.assertEqual(len(user_after.data['data']['matches']), 0)
+
+            # Detail & betting also block disabled match cleanly
+            det_blocked = self.client.get('/api/sports/cricket/35864644/')
+            self.assertEqual(det_blocked.status_code, status.HTTP_403_FORBIDDEN)
+            bet_blocked = self.client.post(
+                '/api/sports/bets/place/',
+                {
+                    'bets': [
+                        {
+                            'sport': 'cricket',
+                            'eventId': '35864644',
+                            'eventName': 'Southern Brave v MI London',
+                            'marketId': '1.260411867',
+                            'marketName': 'Match Odds',
+                            'marketType': 'MATCH_ODDS',
+                            'selectionId': '26354926',
+                            'runnerName': 'Southern Brave',
+                            'betSide': 'BACK',
+                            'odds': 2.4,
+                            'stake': 100,
+                        }
+                    ]
+                },
+                format='json',
+            )
+            self.assertEqual(bet_blocked.status_code, status.HTTP_403_FORBIDDEN)
+
+            # Admin re-enables match -> visible on User Panel again
+            self.client.force_authenticate(user=admin_user)
+            en_res = self.client.post(
+                '/api/sports/admin/matches/35864644/visibility/',
+                {'sport': 'cricket', 'isEnabled': True},
+                format='json',
+            )
+            self.assertEqual(en_res.status_code, 200)
+            self.assertTrue(en_res.data['data']['isEnabled'])
+
+            user_restored = self.client.get('/api/sports/cricket/')
+            self.assertEqual(user_restored.status_code, 200)
+            self.assertEqual(len(user_restored.data['data']['matches']), 1)
+            self.assertTrue(user_restored.data['data']['matches'][0]['isEnabled'])
+

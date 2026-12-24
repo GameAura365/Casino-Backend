@@ -181,7 +181,14 @@ class VideoStreamingService:
 
         cls.sync_provider_events_to_db(norm_sport)
 
+        from apps.sports.models import SportsMatchVisibility
+
+        disabled_ids = list(
+            SportsMatchVisibility.objects.filter(is_enabled=False).values_list('external_event_id', flat=True)
+        )
         qs = SportsEvent.objects.exclude(away_team__in=['Team B', 'Away'])
+        if disabled_ids:
+            qs = qs.exclude(external_event_id__in=disabled_ids)
         if norm_sport in VALID_SPORTS:
             qs = qs.filter(sport=norm_sport)
         if norm_status in ('finished', 'completed'):
@@ -228,6 +235,14 @@ class VideoStreamingService:
         tournament: str = '',
     ) -> SportsEvent:
         clean_id = cls.validate_event_id(raw_event_id)
+        from apps.sports.models import SportsMatchVisibility
+
+        if SportsMatchVisibility.objects.filter(external_event_id=clean_id, is_enabled=False).exists():
+            raise VideoStreamingError(
+                'This match is currently disabled by admin.',
+                code='MATCH_DISABLED',
+                status_code=403,
+            )
         event = SportsEvent.objects.filter(external_event_id=clean_id).first()
         if event is None and clean_id.isdigit():
             event = SportsEvent.objects.filter(id=int(clean_id)).first()

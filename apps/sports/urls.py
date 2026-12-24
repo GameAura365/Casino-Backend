@@ -2,6 +2,8 @@
 from django.urls import path
 
 from .views import (
+    AdminSportsMatchVisibilityView,
+    AdminSportsMatchesView,
     BetfairVendorProxyView,
     SportMatchDetailView,
     SportMatchListView,
@@ -50,6 +52,13 @@ urlpatterns = [
     path('bets/settle/', SportsBetSettleView.as_view(), name='sports-bets-settle'),
     path('bets/', SportsBetListView.as_view(), name='sports-bets-list'),
     path('admin/settle/', SportsBetAdminSettleView.as_view(), name='sports-bets-admin-settle'),
+    path('admin/matches/', AdminSportsMatchesView.as_view(), name='sports-admin-matches'),
+    path('admin/matches/<str:sport_key>/', AdminSportsMatchesView.as_view(), name='sports-admin-matches-by-sport'),
+    path(
+        'admin/matches/<str:event_id>/visibility/',
+        AdminSportsMatchVisibilityView.as_view(),
+        name='sports-admin-match-visibility',
+    ),
 
     path('events/', SportsEventListView.as_view(), name='sports-events-list'),
     path('events/<str:event_id>/', SportsEventDetailView.as_view(), name='sports-event-detail'),
