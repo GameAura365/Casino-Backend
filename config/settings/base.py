@@ -449,6 +449,10 @@ BETFAIR_VENDOR_API_BASE_URL = os.getenv(
     'BETFAIR_VENDOR_API_BASE_URL',
     'https://vendorapi.tresting.com/v3',
 ).strip().rstrip('/')
+BETFAIR_FANCY_RESULT_URL = os.getenv(
+    'BETFAIR_FANCY_RESULT_URL',
+    'http://172.105.54.97:7010/api/new/fancyResultData',
+).strip().rstrip('/')
 BETFAIR_VENDOR_API_TOKEN = os.getenv('BETFAIR_VENDOR_API_TOKEN', '').strip()
 BETFAIR_VENDOR_TIMEOUT_SECONDS = max(3, int(os.getenv('BETFAIR_VENDOR_TIMEOUT_SECONDS', '10')))
 BETFAIR_VENDOR_CACHE_SECONDS = max(5, int(os.getenv('BETFAIR_VENDOR_CACHE_SECONDS', '60')))

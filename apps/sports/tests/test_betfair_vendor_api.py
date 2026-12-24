@@ -16,7 +16,7 @@ from apps.wallets.services import WalletService
 User = get_user_model()
 
 
-def _mock_vendor_dispatch(endpoint: str, params=None, cache_ttl=None, refresh=False):
+def _mock_vendor_dispatch(endpoint: str, params=None, cache_ttl=None, refresh=False, **kwargs):
     ep = endpoint.lstrip('/')
     params = params or {}
 
@@ -185,7 +185,7 @@ def _mock_vendor_dispatch(endpoint: str, params=None, cache_ttl=None, refresh=Fa
                 'sport': 'Cricket',
             }
         ]
-    if ep == 'fancyResult':
+    if ep in ('fancyResult', 'fancyResultData'):
         return [
             {
                 '_id': '69089e6817ea354905e52355',
@@ -412,4 +412,53 @@ class BetfairVendorDocumentIntegrationTests(TestCase):
             res = self.client.get('/api/sports/vendor/events/')
             self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
             self.assertEqual(res.data['errors']['code'], 'IP_NOT_WHITELISTED')
+
+    @override_settings(BETFAIR_FANCY_RESULT_URL='http://172.105.54.97:7010/api/new/fancyResultData')
+    def test_new_fancy_result_data_endpoint_integration(self):
+        from apps.sports.services.betfair_vendor_client import (
+            _IPv4HTTPConnection,
+            _VendorConnectionPool,
+        )
+
+        # HTTP pool connection selects HTTPConnection rather than TLS HTTPSConnection
+        conn = _VendorConnectionPool._new_connection('http', '172.105.54.97', 7010, 10, True)
+        self.assertIsInstance(conn, _IPv4HTTPConnection)
+        conn.close()
+
+        captured = {}
+
+        def fake_pool_request(url, *, headers, timeout, force_ipv4):
+            captured['url'] = url
+            import json as _json
+
+            payload = [
+                {
+                    '_id': 'fr-1',
+                    'eventId': '36454272',
+                    'marketId': '9001',
+                    'sid': '77',
+                    'nat': '10 Over Runs AS(AS vs ST)',
+                    'gtype': 'fancy',
+                    'result': 84,
+                    'status': 'declared',
+                }
+            ]
+            return 200, _json.dumps(payload).encode('utf-8')
+
+        with patch(
+            'apps.sports.services.betfair_vendor_client._VENDOR_POOL.request',
+            side_effect=fake_pool_request,
+        ):
+            res = self.client.get('/api/sports/vendor/fancy-result/?eventid=36454272')
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            self.assertEqual(
+                captured['url'],
+                'http://172.105.54.97:7010/api/new/fancyResultData?eventid=36454272',
+            )
+            fancy_list = res.data['data']['fancyResults']
+            self.assertEqual(len(fancy_list), 1)
+            self.assertEqual(fancy_list[0]['selectionId'], '77')
+            self.assertEqual(fancy_list[0]['fancyName'], '10 Over Runs AS(AS vs ST)')
+            self.assertEqual(fancy_list[0]['decisionRun'], 84)
+            self.assertTrue(fancy_list[0]['isDeclare'])
 

@@ -317,9 +317,12 @@ class SportsBettingService:
                 else:
                     for fr in fancy_by_event.get(bet.event_id, []):
                         fr_sel = str(fr.get('selectionId') or '').strip()
+                        fr_mkt = str(fr.get('marketId') or '').strip()
                         fr_name = str(fr.get('fancyName') or '').strip().lower()
-                        if (fr_sel and fr_sel == str(bet.selection_id).strip()) or (
-                            fr_name and fr_name == bet.runner_name.strip().lower()
+                        if (
+                            (fr_sel and fr_sel == str(bet.selection_id).strip())
+                            or (fr_mkt and fr_mkt == str(bet.market_id).strip())
+                            or (fr_name and fr_name == bet.runner_name.strip().lower())
                         ):
                             outcome = cls._evaluate_fancy_outcome(bet, fr)
                             break

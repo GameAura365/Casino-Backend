@@ -270,7 +270,7 @@ class BetfairVendorProxyView(APIView):
                     raise BetfairVendorError("Query parameter 'marketIds' is required.", code='MISSING_PARAM', status_code=400)
                 data = {'results': BetfairVendorClient.get_betfair_results(ids, refresh=refresh)}
             elif key == 'fancyResult':
-                event_id = _require('eventId', str(qp.get('event_id') or ''))
+                event_id = _require('eventId', str(qp.get('eventid') or qp.get('event_id') or ''))
                 data = {'fancyResults': BetfairVendorClient.get_fancy_result(event_id, refresh=refresh)}
             elif key == 'racingSeriesList':
                 sport_id = _require('sportId', str(qp.get('sport_id') or '7'))

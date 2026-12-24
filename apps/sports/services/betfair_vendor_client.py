@@ -58,31 +58,43 @@ class BetfairVendorError(Exception):
         self.details = details or {}
 
 
+def _connect_ipv4(host: str, port: int, timeout: Any) -> socket.socket:
+    """Connect a TCP socket strictly over AF_INET without mutating global socket."""
+    last_err = None
+    for res in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+        af, socktype, proto, _, sa = res
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            sock.connect(sa)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    if last_err is not None:
+        raise last_err
+    raise OSError(f'Unable to resolve IPv4 address for {host}')
+
+
+class _IPv4HTTPConnection(http.client.HTTPConnection):
+    """Thread-safe HTTPConnection forcing AF_INET resolution."""
+
+    def connect(self):
+        self.sock = _connect_ipv4(self.host, self.port, self.timeout)
+
+
 class _IPv4HTTPSConnection(http.client.HTTPSConnection):
     """Thread-safe HTTPSConnection forcing AF_INET resolution without mutating global socket."""
 
     def connect(self):
-        last_err = None
-        for res in socket.getaddrinfo(self.host, self.port, socket.AF_INET, socket.SOCK_STREAM):
-            af, socktype, proto, _, sa = res
-            sock = None
-            try:
-                sock = socket.socket(af, socktype, proto)
-                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
-                    sock.settimeout(self.timeout)
-                sock.connect(sa)
-                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-                return
-            except OSError as exc:
-                last_err = exc
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
-        if last_err is not None:
-            raise last_err
-        raise OSError(f'Unable to resolve IPv4 address for {self.host}')
+        raw_sock = _connect_ipv4(self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
 
 
 class _IPv4HTTPSHandler(HTTPSHandler):
@@ -110,8 +122,8 @@ class _VendorConnectionPool:
         self._lock = threading.Lock()
         self._pools: Dict[Tuple[str, int], LifoQueue] = {}
 
-    def _queue_for(self, host: str, port: int) -> LifoQueue:
-        key = (host, port)
+    def _queue_for(self, scheme: str, host: str, port: int) -> LifoQueue:
+        key = (scheme, host, port)
         with self._lock:
             q = self._pools.get(key)
             if q is None:
@@ -120,7 +132,11 @@ class _VendorConnectionPool:
             return q
 
     @staticmethod
-    def _new_connection(host: str, port: int, timeout: int, force_ipv4: bool):
+    def _new_connection(scheme: str, host: str, port: int, timeout: int, force_ipv4: bool):
+        if scheme == 'http':
+            if force_ipv4:
+                return _IPv4HTTPConnection(host, port, timeout=timeout)
+            return http.client.HTTPConnection(host, port, timeout=timeout)
         if force_ipv4:
             return _IPv4HTTPSConnection(host, port, timeout=timeout)
         return http.client.HTTPSConnection(host, port, timeout=timeout)
@@ -134,12 +150,13 @@ class _VendorConnectionPool:
         force_ipv4: bool,
     ) -> Tuple[int, bytes]:
         parsed = urlparse(url)
+        scheme = (parsed.scheme or 'https').lower()
         host = parsed.hostname or ''
-        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        port = parsed.port or (443 if scheme == 'https' else 80)
         path = parsed.path or '/'
         if parsed.query:
             path = f'{path}?{parsed.query}'
-        q = self._queue_for(host, port)
+        q = self._queue_for(scheme, host, port)
 
         conn = None
         try:
@@ -150,7 +167,7 @@ class _VendorConnectionPool:
             conn.close()
             conn = None
         if conn is None:
-            conn = self._new_connection(host, port, timeout, force_ipv4)
+            conn = self._new_connection(scheme, host, port, timeout, force_ipv4)
             conn.connect()
 
         req_headers = dict(headers)
@@ -385,6 +402,14 @@ class BetfairVendorClient:
                 getattr(settings, 'BETFAIR_VENDOR_API_BASE_URL', 'https://vendorapi.tresting.com/v3')
                 or 'https://vendorapi.tresting.com/v3'
             ).strip().rstrip('/'),
+            'fancy_result_url': str(
+                getattr(
+                    settings,
+                    'BETFAIR_FANCY_RESULT_URL',
+                    'http://172.105.54.97:7010/api/new/fancyResultData',
+                )
+                or ''
+            ).strip().rstrip('/'),
             'api_token': str(getattr(settings, 'BETFAIR_VENDOR_API_TOKEN', '') or '').strip(),
             'timeout_seconds': max(3, int(getattr(settings, 'BETFAIR_VENDOR_TIMEOUT_SECONDS', 10))),
             'cache_seconds': max(5, int(getattr(settings, 'BETFAIR_VENDOR_CACHE_SECONDS', 60))),
@@ -438,11 +463,14 @@ class BetfairVendorClient:
         params: Optional[Dict[str, str]] = None,
         cache_ttl: Optional[int] = None,
         refresh: bool = False,
+        *,
+        full_url: Optional[str] = None,
     ) -> Any:
         cfg = cls.get_config()
         clean_ep = endpoint.lstrip('/')
         query = urlencode({k: v for k, v in (params or {}).items() if v is not None and v != ''})
-        url = f"{cfg['base_url']}/{clean_ep}{f'?{query}' if query else ''}"
+        base_target = full_url.rstrip('/') if full_url else f"{cfg['base_url']}/{clean_ep}"
+        url = f"{base_target}{f'?{query}' if query else ''}"
         raw_suffix = query or 'default'
         if len(raw_suffix) > 120:
             raw_suffix = hashlib.md5(raw_suffix.encode('utf-8')).hexdigest()
@@ -511,9 +539,10 @@ class BetfairVendorClient:
         if isinstance(payload, list):
             return [x for x in payload if isinstance(x, dict)]
         if isinstance(payload, dict):
-            data = payload.get('data')
-            if isinstance(data, list):
-                return [x for x in data if isinstance(x, dict)]
+            for key in ('data', 'result', 'results', 'fancyResult', 'fancyResults'):
+                val = payload.get(key)
+                if isinstance(val, list):
+                    return [x for x in val if isinstance(x, dict)]
         return []
 
     @classmethod
@@ -752,27 +781,74 @@ class BetfairVendorClient:
 
     @classmethod
     def get_fancy_result(cls, event_id: str, refresh: bool = False) -> List[Dict[str, Any]]:
-        """8. GET /fancyResult?eventId=... -> fancy market settlement results."""
+        """
+        8. Retrieve fancy market settlement results for an event.
+        Uses BETFAIR_FANCY_RESULT_URL (`?eventid=<eventId>`) when configured,
+        falling back to `fancyResult?eventId=<eventId>` on BETFAIR_VENDOR_API_BASE_URL.
+        """
         clean_event_id = validate_vendor_id(event_id, 'eventId')
-        raw = cls._request_json('fancyResult', {'eventId': clean_event_id}, refresh=refresh)
+        fancy_url = cls.get_config().get('fancy_result_url') or ''
+        if fancy_url:
+            raw = cls._request_json(
+                'fancyResultData',
+                {'eventid': clean_event_id},
+                refresh=refresh,
+                full_url=fancy_url,
+            )
+        else:
+            raw = cls._request_json('fancyResult', {'eventId': clean_event_id}, refresh=refresh)
+
         items = cls._extract_list(raw)
         normalized = []
         for entry in items:
+            status_val = str(entry.get('status') or '').strip()
+            status_low = status_val.lower()
+            is_cancel = bool(
+                entry.get('isCancel')
+                or entry.get('isCanceled')
+                or entry.get('isCancelled')
+                or status_low in ('cancel', 'canceled', 'cancelled', 'abandoned', 'refund')
+            )
+            decision_run = entry.get('decisionRun')
+            if decision_run in (None, ''):
+                for alt_key in ('result', 'decision', 'decision_run', 'score', 'runs'):
+                    if entry.get(alt_key) not in (None, ''):
+                        decision_run = entry.get(alt_key)
+                        break
+
+            if 'isDeclare' in entry or 'isDeclared' in entry:
+                is_declare = bool(entry.get('isDeclare') or entry.get('isDeclared'))
+            else:
+                is_declare = (decision_run not in (None, '')) and not is_cancel
+
             normalized.append(
                 {
-                    'id': str(entry.get('_id') or '').strip(),
-                    'eventId': str(entry.get('eventId') or clean_event_id).strip(),
-                    'marketId': str(entry.get('marketId') or '').strip(),
-                    'selectionId': str(entry.get('selectionId') or '').strip(),
-                    'fancyName': str(entry.get('fancyName') or '').strip(),
-                    'fancyType': str(entry.get('fancyType') or '').strip(),
-                    'decisionRun': entry.get('decisionRun'),
-                    'isCancel': bool(entry.get('isCancel', False)),
-                    'isDeclare': bool(entry.get('isDeclare', False)),
+                    'id': str(entry.get('_id') or entry.get('id') or '').strip(),
+                    'eventId': str(entry.get('eventId') or entry.get('eventid') or clean_event_id).strip(),
+                    'marketId': str(entry.get('marketId') or entry.get('mid') or entry.get('market_id') or '').strip(),
+                    'selectionId': str(
+                        entry.get('selectionId')
+                        or entry.get('sid')
+                        or entry.get('selection_id')
+                        or entry.get('fancyId')
+                        or ''
+                    ).strip(),
+                    'fancyName': str(
+                        entry.get('fancyName')
+                        or entry.get('nat')
+                        or entry.get('runnerName')
+                        or entry.get('name')
+                        or entry.get('title')
+                        or ''
+                    ).strip(),
+                    'fancyType': str(entry.get('fancyType') or entry.get('gtype') or entry.get('type') or '').strip(),
+                    'decisionRun': decision_run,
+                    'isCancel': is_cancel,
+                    'isDeclare': is_declare,
                     'isPartiallyDeclare': bool(entry.get('isPartiallyDeclare', False)),
                     'isRollback': bool(entry.get('isRollback', False)),
                     'rollbackReason': str(entry.get('rollbackReason') or '').strip(),
-                    'status': str(entry.get('status') or 'pending').strip(),
+                    'status': status_val or ('cancelled' if is_cancel else ('declared' if is_declare else 'pending')),
                     'updatedAt': entry.get('updatedAt'),
                 }
             )
